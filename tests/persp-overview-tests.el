@@ -290,6 +290,96 @@
                           origin)))))
       (mapc #'kill-buffer (list origin "*persp-overview: test*")))))
 
+(ert-deftest persp-overview-rename-test ()
+  "Renaming from a row renames the buffer and redraws the row."
+  (let ((a1 (generate-new-buffer "a1")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (persp-overview-tests--source "A" (list a1)))
+          (persp-overview-tests--with-overview (list a1)
+            (persp-overview-tests--goto "a1")
+            (cl-letf (((symbol-function 'read-string)
+                       (lambda (&rest _) "  renamed  ")))
+              (persp-overview-rename))
+            (should (equal (buffer-name a1) "renamed"))
+            (should (string-prefix-p "renamed" (persp-overview-tests--line)))
+            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) " ")))
+              (should-error (persp-overview-rename) :type 'user-error))
+            (should (equal (buffer-name a1) "renamed"))))
+      (kill-buffer a1))))
+
+(ert-deftest persp-overview-rename-uses-source-rename-test ()
+  "A source's :rename replaces `rename-buffer'."
+  (let ((a1 (generate-new-buffer "a1"))
+        (renamed nil))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (append (persp-overview-tests--source "A" (list a1))
+                          `((:rename . ,(lambda (buffer name)
+                                          (setq renamed (cons buffer name)))))))
+          (persp-overview-tests--with-overview (list a1)
+            (persp-overview-tests--goto "a1")
+            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "new")))
+              (persp-overview-rename))
+            (should (equal renamed (cons a1 "new")))
+            (should (equal (buffer-name a1) "a1"))))
+      (kill-buffer a1))))
+
+(ert-deftest persp-overview-edit-description-test ()
+  "An edited description wins until it is cleared or matches the source's."
+  (let ((a1 (generate-new-buffer "a1")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (append (persp-overview-tests--source "A" (list a1))
+                          `((:description . ,(lambda (_) "from source")))))
+          (persp-overview-tests--with-overview (list a1)
+            (persp-overview-tests--goto "a1")
+            (should (string-suffix-p "from source" (persp-overview-tests--line)))
+            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "mine")))
+              (persp-overview-edit-description))
+            (should (string-suffix-p "mine" (persp-overview-tests--line)))
+            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "")))
+              (persp-overview-edit-description))
+            (should (string-suffix-p "from source" (persp-overview-tests--line)))
+            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "mine")))
+              (persp-overview-edit-description))
+            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "from source")))
+              (persp-overview-edit-description))
+            (should-not (buffer-local-value 'persp-overview--description a1))))
+      (kill-buffer a1))))
+
+(ert-deftest persp-overview-agent-shell--rename-test ()
+  "Renaming a shell goes through shell-maker and renames its viewport."
+  (let ((shell (generate-new-buffer "Claude Agent @ one"))
+        (viewport (generate-new-buffer "Claude Agent @ one [viewport]"))
+        (set-name nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent-shell-viewport--buffer)
+                   (lambda (&rest _) viewport))
+                  ((symbol-function 'shell-maker-set-buffer-name)
+                   (lambda (buffer name)
+                     (setq set-name name)
+                     (with-current-buffer buffer
+                       (rename-buffer name t)))))
+          (persp-overview-agent-shell--rename shell "refactor")
+          (should (equal set-name "refactor"))
+          (should (equal (buffer-name shell) "refactor"))
+          (should (equal (buffer-name viewport) "refactor [viewport]")))
+      (mapc #'kill-buffer (list shell viewport)))))
+
+(ert-deftest persp-overview-agent-shell--rename-without-viewport-test ()
+  "A shell that never opened a viewport renames cleanly."
+  (let ((shell (generate-new-buffer "Claude Agent @ one")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent-shell-viewport--buffer) #'ignore)
+                  ((symbol-function 'shell-maker-set-buffer-name)
+                   (lambda (buffer name)
+                     (with-current-buffer buffer
+                       (rename-buffer name t)))))
+          (persp-overview-agent-shell--rename shell "refactor")
+          (should (equal (buffer-name shell) "refactor")))
+      (kill-buffer shell))))
+
 (ert-deftest persp-overview-create-uses-only-creating-source-test ()
   "With one creating source, `persp-overview-create' does not prompt."
   (let ((created nil))

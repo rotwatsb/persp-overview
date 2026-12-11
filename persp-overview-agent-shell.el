@@ -75,6 +75,20 @@ Example:
         (abbreviate-file-name (buffer-local-value 'default-directory buffer))
       title)))
 
+(defun persp-overview-agent-shell--rename (buffer name)
+  "Rename the agent-shell BUFFER to NAME, along with its viewport buffer.
+
+Plain `rename-buffer' would detach the shell from its process, which
+shell-maker finds by name, and strand the viewport, which agent-shell
+finds by suffixing the shell's name."
+  (let ((viewport (agent-shell-viewport--buffer :shell-buffer buffer
+                                                :existing-only t)))
+    (shell-maker-set-buffer-name buffer name)
+    (when viewport
+      (with-current-buffer viewport
+        (rename-buffer (concat (buffer-name buffer) agent-shell-viewport--suffix)
+                       t)))))
+
 (defun persp-overview-agent-shell--on-event (event)
   "Refresh the overview when EVENT is one that changes a session's row.
 
@@ -102,6 +116,7 @@ EVENT is an alist as `agent-shell-subscribe-to' documents, for example:
            (:buffers . persp-overview-agent-shell--buffers)
            (:status . persp-overview-agent-shell--status)
            (:description . persp-overview-agent-shell--description)
+           (:rename . persp-overview-agent-shell--rename)
            (:create . agent-shell-new-shell)))
 
 (provide 'persp-overview-agent-shell)

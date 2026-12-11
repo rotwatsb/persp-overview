@@ -11,6 +11,8 @@ An overview buffer for the current [[https://github.com/nex3/perspective-el][per
 | =n= / =p=  | Next / previous buffer, staying within the section            |
 | =M-n= / =M-p= | Next / previous section heading                            |
 | =TAB=      | Collapse or expand the section                                |
+| =r=        | Rename the buffer                                             |
+| =e=        | Edit the description (empty restores the source's own)        |
 | =k=        | Kill the buffer                                               |
 | =c=        | Create a buffer of the section at point (asks if not on one)  |
 | =g=        | Refresh                                                       |
@@ -43,6 +45,7 @@ A source is an alist registered with =persp-overview-register-source=:
 - =:buffers= (required): function returning candidate buffers. It need not know about perspectives; the overview keeps only those in the current one.
 - =:status=, =:description=: functions of a buffer returning a string or nil.
 - =:create=: interactive command making a new buffer.
+- =:rename=: function of a buffer and a new name, for kinds that =rename-buffer= would break. Defaults to =rename-buffer=.
 - =:key=: single-character string that jumps to the source's section, for example ="v"=. It lands on the section's first buffer, or on its heading when collapsed. Registration signals an error if the key is already taken.
 
 Call =persp-overview-refresh= when a buffer's status changes. It coalesces bursts of calls and only touches overviews that are visible.

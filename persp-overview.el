@@ -44,7 +44,9 @@
 ;; Both are required.  :status and :description are functions of a buffer
 ;; returning a string or nil.  :create is an interactive command that
 ;; makes a new buffer.  :key is an optional single-character string that
-;; jumps to the source's section, for example "v".
+;; jumps to the source's section, for example "v".  :rename is an
+;; optional function of a buffer and a new name that renames the buffer,
+;; for kinds that need more than `rename-buffer'.
 
 ;;; Code:
 
@@ -62,6 +64,9 @@
 
 (defvar-local persp-overview--persp-name nil
   "Name of the perspective the current overview buffer shows.")
+
+(defvar-local persp-overview--description nil
+  "Description the user gave this buffer, overriding its source's.")
 
 (defvar-local persp-overview--origin nil
   "Buffer that was current when the current overview buffer was opened.")
@@ -144,6 +149,13 @@ There is one group per source, in registration order, for example:
                (cons :buffers buffers))))
      persp-overview--sources)))
 
+(cl-defun persp-overview--description (&key source buffer)
+  "Return the description of BUFFER, owned by SOURCE.
+
+The description the user set wins over the source's."
+  (or (buffer-local-value 'persp-overview--description buffer)
+      (persp-overview--field source :description buffer)))
+
 (cl-defun persp-overview--row (&key source buffer)
   "Return the text of BUFFER's row, owned by SOURCE.
 
@@ -155,7 +167,7 @@ Example:
           (truncate-string-to-width
            (persp-overview--field source :status buffer) 10 nil ?\s)
           "  "
-          (persp-overview--field source :description buffer)))
+          (persp-overview--description :source source :buffer buffer)))
 
 (defun persp-overview--insert-group (group)
   "Insert the section for GROUP, an element of `persp-overview--groups'."
@@ -217,6 +229,11 @@ Sources call this when a buffer's status changes."
       (setq section (oref section parent)))
     section))
 
+(defun persp-overview--source-at-point ()
+  "Return the source of the section that point is in, or nil."
+  (when-let* ((section (persp-overview--kind-section)))
+    (persp-overview--source-named (oref section value))))
+
 (defun persp-overview-visit ()
   "Visit the buffer on the current line, or toggle the section at a heading."
   (interactive)
@@ -238,8 +255,7 @@ Sources call this when a buffer's status changes."
 (defun persp-overview-create ()
   "Create a buffer from the source at point, else ask which source to use."
   (interactive)
-  (let* ((at-point (when-let* ((section (persp-overview--kind-section)))
-                     (persp-overview--source-named (oref section value))))
+  (let* ((at-point (persp-overview--source-at-point))
          (names (seq-map (lambda (source) (map-elt source :name))
                          (seq-filter (lambda (source) (map-elt source :create))
                                      persp-overview--sources)))
@@ -253,6 +269,45 @@ Sources call this when a buffer's status changes."
                       (completing-read "Create: " names nil t)))))
     (call-interactively (map-elt (persp-overview--source-named name) :create))
     (persp-overview-refresh)))
+
+(defun persp-overview--rename-buffer (buffer name)
+  "Rename BUFFER to NAME, making it unique when NAME is taken."
+  (with-current-buffer buffer
+    (rename-buffer name t)))
+
+(defun persp-overview-rename ()
+  "Rename the buffer on the current line.
+
+A source can supply its own :rename for kinds that `rename-buffer' would
+break."
+  (interactive)
+  (let* ((buffer (persp-overview--buffer-at-point))
+         (name (string-trim (read-string "Rename buffer: " (buffer-name buffer)))))
+    (when (string-empty-p name)
+      (user-error "Name shouldn't be empty"))
+    (funcall (or (map-elt (persp-overview--source-at-point) :rename)
+                 #'persp-overview--rename-buffer)
+             buffer name)
+    (revert-buffer nil t)))
+
+(defun persp-overview-edit-description ()
+  "Edit the description of the buffer on the current line.
+
+An empty description, or one equal to the source's own, restores the
+source's description from then on."
+  (interactive)
+  (let* ((buffer (persp-overview--buffer-at-point))
+         (source (persp-overview--source-at-point))
+         (own (persp-overview--field source :description buffer))
+         (description (string-trim
+                       (read-string "Description: "
+                                    (persp-overview--description
+                                     :source source :buffer buffer)))))
+    (with-current-buffer buffer
+      (setq persp-overview--description
+            (unless (member description (list "" own))
+              description)))
+    (revert-buffer nil t)))
 
 (defun persp-overview--move-within-section (direction)
   "Move to the next or previous buffer, DIRECTION being `next' or `prev'.
@@ -340,6 +395,8 @@ Quit the overview instead when that buffer has been killed."
   "o" #'persp-overview-return
   "C-o" #'persp-overview-visit-other-window
   "k" #'persp-overview-kill
+  "r" #'persp-overview-rename
+  "e" #'persp-overview-edit-description
   "c" #'persp-overview-create
   "g" #'revert-buffer
   "q" #'quit-window
