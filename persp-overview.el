@@ -46,7 +46,10 @@
 ;; makes a new buffer.  :key is an optional single-character string that
 ;; jumps to the source's section, for example "v".  :rename is an
 ;; optional function of a buffer and a new name that renames the buffer,
-;; for kinds that need more than `rename-buffer'.
+;; for kinds that need more than `rename-buffer'.  :active-p is an
+;; optional function of a buffer that is non-nil for the buffer the kind's
+;; commands go to first, and :set-active an optional function of a buffer
+;; that makes it so.
 
 ;;; Code:
 
@@ -156,13 +159,22 @@ The description the user set wins over the source's."
   (or (buffer-local-value 'persp-overview--description buffer)
       (persp-overview--field source :description buffer)))
 
+(defun persp-overview--active-p (source buffer)
+  "Return non-nil when SOURCE says BUFFER is the one its commands go to first."
+  (when-let* ((function (map-elt source :active-p)))
+    (funcall function buffer)))
+
 (cl-defun persp-overview--row (&key source buffer)
   "Return the text of BUFFER's row, owned by SOURCE.
 
-Example:
+The active buffer is marked, and the others are indented to match, for
+example:
 
-  \"*vterm-emacs.d*      Running     ~/lib/emacs.d/\""
-  (concat (truncate-string-to-width (buffer-name buffer) 48 nil ?\s "…")
+  \"▶ *vterm-emacs.d*    Running     ~/lib/emacs.d/\""
+  (concat (if (persp-overview--active-p source buffer)
+              (propertize "▶ " 'face 'success)
+            "  ")
+          (truncate-string-to-width (buffer-name buffer) 48 nil ?\s "…")
           "  "
           (truncate-string-to-width
            (persp-overview--field source :status buffer) 10 nil ?\s)
@@ -309,6 +321,19 @@ source's description from then on."
               description)))
     (revert-buffer nil t)))
 
+(defun persp-overview-set-active ()
+  "Make the buffer on the current line the one its kind's commands go to first.
+
+This does not display the buffer."
+  (interactive)
+  (let ((buffer (persp-overview--buffer-at-point))
+        (set-active (map-elt (persp-overview--source-at-point) :set-active)))
+    (unless set-active
+      (user-error "This kind of buffer has no active buffer"))
+    (funcall set-active buffer)
+    (revert-buffer nil t)
+    (message "%s is now active" (buffer-name buffer))))
+
 (defun persp-overview--move-within-section (direction)
   "Move to the next or previous buffer, DIRECTION being `next' or `prev'.
 
@@ -398,6 +423,7 @@ Quit the overview instead when that buffer has been killed."
   "r" #'persp-overview-rename
   "e" #'persp-overview-edit-description
   "c" #'persp-overview-create
+  "m" #'persp-overview-set-active
   "g" #'revert-buffer
   "q" #'quit-window
   "n" #'persp-overview-next-buffer

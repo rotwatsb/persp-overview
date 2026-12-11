@@ -89,6 +89,26 @@ finds by suffixing the shell's name."
         (rename-buffer (concat (buffer-name buffer) agent-shell-viewport--suffix)
                        t)))))
 
+(defun persp-overview-agent-shell--active-p (buffer)
+  "Return non-nil when BUFFER is the shell its project's commands go to first.
+
+That is the most recently used shell of the project, which agent-shell
+picks for `agent-shell', sending a region, and so on."
+  (eq buffer (car (with-current-buffer buffer
+                    (agent-shell-project-buffers)))))
+
+(defun persp-overview-agent-shell--set-active (buffer)
+  "Make BUFFER the most recently used shell of its project, without showing it.
+
+Emacs can only move a buffer to the end of its buffer list, so the
+project's other shells, and their viewports, are moved there instead."
+  (dolist (peer (remq buffer (with-current-buffer buffer
+                               (agent-shell-project-buffers))))
+    (when-let* ((viewport (agent-shell-viewport--buffer :shell-buffer peer
+                                                        :existing-only t)))
+      (bury-buffer viewport))
+    (bury-buffer peer)))
+
 (defun persp-overview-agent-shell--on-event (event)
   "Refresh the overview when EVENT is one that changes a session's row.
 
@@ -117,6 +137,8 @@ EVENT is an alist as `agent-shell-subscribe-to' documents, for example:
            (:status . persp-overview-agent-shell--status)
            (:description . persp-overview-agent-shell--description)
            (:rename . persp-overview-agent-shell--rename)
+           (:active-p . persp-overview-agent-shell--active-p)
+           (:set-active . persp-overview-agent-shell--set-active)
            (:create . agent-shell-new-shell)))
 
 (provide 'persp-overview-agent-shell)

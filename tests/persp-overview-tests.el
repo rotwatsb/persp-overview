@@ -117,10 +117,10 @@
                                           (point-min) (point-max))
                                          "\n" t "[ ]+$")
                            (list "A (2)"
-                                 (format "%-48s  ok" "a1")
-                                 (format "%-48s  ok" "a2")
+                                 (format "  %-48s  ok" "a1")
+                                 (format "  %-48s  ok" "a2")
                                  "B (1)"
-                                 (format "%-48s  ok" "b1"))))))
+                                 (format "  %-48s  ok" "b1"))))))
       (mapc #'kill-buffer (list a1 a2 b1)))))
 
 (ert-deftest persp-overview--render-empty-test ()
@@ -141,13 +141,13 @@
           (persp-overview-tests--with-overview (list a1 a2 b1)
             (persp-overview-tests--goto "A (2)")
             (persp-overview-next-buffer)
-            (should (string-prefix-p "a1" (persp-overview-tests--line)))
+            (should (string-prefix-p "  a1" (persp-overview-tests--line)))
             (persp-overview-next-buffer)
-            (should (string-prefix-p "a2" (persp-overview-tests--line)))
+            (should (string-prefix-p "  a2" (persp-overview-tests--line)))
             (should-error (persp-overview-next-buffer) :type 'user-error)
-            (should (string-prefix-p "a2" (persp-overview-tests--line)))
+            (should (string-prefix-p "  a2" (persp-overview-tests--line)))
             (persp-overview-previous-buffer)
-            (should (string-prefix-p "a1" (persp-overview-tests--line)))
+            (should (string-prefix-p "  a1" (persp-overview-tests--line)))
             (should-error (persp-overview-previous-buffer) :type 'user-error)))
       (mapc #'kill-buffer (list a1 a2 b1)))))
 
@@ -190,7 +190,7 @@
             (magit-section-hide (magit-current-section))
             (persp-overview-tests--goto "a2")
             (revert-buffer nil t)
-            (should (string-prefix-p "a2" (persp-overview-tests--line)))
+            (should (string-prefix-p "  a2" (persp-overview-tests--line)))
             (persp-overview-tests--goto "B (1)")
             (should (oref (magit-current-section) hidden))))
       (mapc #'kill-buffer (list a1 a2 b1)))))
@@ -239,10 +239,10 @@
           (persp-overview-tests--with-overview (list a1 b1 b2)
             (let ((last-command-event ?b))
               (persp-overview-jump))
-            (should (string-prefix-p "b1" (persp-overview-tests--line)))
+            (should (string-prefix-p "  b1" (persp-overview-tests--line)))
             (let ((last-command-event ?a))
               (persp-overview-jump))
-            (should (string-prefix-p "a1" (persp-overview-tests--line)))
+            (should (string-prefix-p "  a1" (persp-overview-tests--line)))
             (let ((last-command-event ?x))
               (should-error (persp-overview-jump) :type 'user-error))
             (persp-overview-tests--goto "B (2)")
@@ -302,7 +302,7 @@
                        (lambda (&rest _) "  renamed  ")))
               (persp-overview-rename))
             (should (equal (buffer-name a1) "renamed"))
-            (should (string-prefix-p "renamed" (persp-overview-tests--line)))
+            (should (string-prefix-p "  renamed" (persp-overview-tests--line)))
             (cl-letf (((symbol-function 'read-string) (lambda (&rest _) " ")))
               (should-error (persp-overview-rename) :type 'user-error))
             (should (equal (buffer-name a1) "renamed"))))
@@ -379,6 +379,132 @@
           (persp-overview-agent-shell--rename shell "refactor")
           (should (equal (buffer-name shell) "refactor")))
       (kill-buffer shell))))
+
+(ert-deftest persp-overview--row-marks-active-buffer-test ()
+  "Only the active buffer's row carries the marker, and rows stay aligned."
+  (let ((a1 (generate-new-buffer "a1"))
+        (a2 (generate-new-buffer "a2")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (append (persp-overview-tests--source "A" (list a1 a2))
+                          `((:active-p . ,(lambda (buffer) (eq buffer a2))))))
+          (persp-overview-tests--with-overview (list a1 a2)
+            (persp-overview-tests--goto "a1")
+            (should (string-prefix-p "  a1" (persp-overview-tests--line)))
+            (persp-overview-tests--goto "a2")
+            (should (string-prefix-p "▶ a2" (persp-overview-tests--line)))))
+      (mapc #'kill-buffer (list a1 a2)))))
+
+(ert-deftest persp-overview-set-active-test ()
+  "Setting active calls the source with the buffer and redraws the marker."
+  (let ((a1 (generate-new-buffer "a1"))
+        (a2 (generate-new-buffer "a2"))
+        (active nil))
+    (setq active a1)
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (append (persp-overview-tests--source "A" (list a1 a2))
+                          `((:active-p . ,(lambda (buffer) (eq buffer active)))
+                            (:set-active . ,(lambda (buffer) (setq active buffer))))))
+          (persp-overview-tests--with-overview (list a1 a2)
+            (persp-overview-tests--goto "a2")
+            (persp-overview-set-active)
+            (should (eq active a2))
+            (should (string-prefix-p "▶ a2" (persp-overview-tests--line)))
+            (persp-overview-tests--goto "a1")
+            (should (string-prefix-p "  a1" (persp-overview-tests--line)))))
+      (mapc #'kill-buffer (list a1 a2)))))
+
+(ert-deftest persp-overview-set-active-without-source-support-test ()
+  "A kind with no notion of an active buffer says so, and a heading has none."
+  (let ((a1 (generate-new-buffer "a1")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (persp-overview-tests--source "A" (list a1)))
+          (persp-overview-tests--with-overview (list a1)
+            (persp-overview-tests--goto "a1")
+            (should-error (persp-overview-set-active) :type 'user-error)
+            (persp-overview-tests--goto "A (1)")
+            (should-error (persp-overview-set-active) :type 'user-error)))
+      (kill-buffer a1))))
+
+(ert-deftest persp-overview-agent-shell--active-p-test ()
+  "The first shell of the project is active."
+  (let ((s1 (generate-new-buffer "s1"))
+        (s2 (generate-new-buffer "s2")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent-shell-project-buffers)
+                   (lambda (&optional _cwd) (list s1 s2))))
+          (should (persp-overview-agent-shell--active-p s1))
+          (should-not (persp-overview-agent-shell--active-p s2)))
+      (mapc #'kill-buffer (list s1 s2)))))
+
+(ert-deftest persp-overview-agent-shell--set-active-test ()
+  "Setting a shell active moves its peers and their viewports behind it."
+  (let ((s1 (generate-new-buffer "s1"))
+        (s2 (generate-new-buffer "s2"))
+        (s3 (generate-new-buffer "s3"))
+        (v1 (generate-new-buffer "s1 [viewport]"))
+        (other (generate-new-buffer "other")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent-shell-project-buffers)
+                   (lambda (&optional _cwd) (list s1 s2 s3)))
+                  ((symbol-function 'agent-shell-viewport--buffer)
+                   (lambda (&rest args)
+                     (when (eq (plist-get args :shell-buffer) s1) v1))))
+          (persp-overview-agent-shell--set-active s2)
+          (let ((order (buffer-list)))
+            (dolist (peer (list s1 s3 v1))
+              (should (< (seq-position order s2) (seq-position order peer))))
+            (should (< (seq-position order other) (seq-position order s1)))
+            (should (< (seq-position order other) (seq-position order v1)))))
+      (mapc #'kill-buffer (list s1 s2 s3 v1 other)))))
+
+(defmacro persp-overview-tests--with-vterms (members &rest body)
+  "Run BODY with t1, t2 and t3 as vterm buffers, MEMBERS being in the perspective."
+  (declare (indent 1))
+  `(let ((t1 (generate-new-buffer "t1"))
+         (t2 (generate-new-buffer "t2"))
+         (t3 (generate-new-buffer "t3")))
+     (unwind-protect
+         (progn
+           (dolist (buffer (list t1 t2 t3))
+             (with-current-buffer buffer
+               (setq major-mode 'vterm-mode)))
+           (cl-letf (((symbol-function 'persp-overview-vterm--persp-buffers)
+                      (lambda () ,members)))
+             ,@body))
+       (mapc #'kill-buffer (list t1 t2 t3)))))
+
+(ert-deftest persp-overview-vterm-active-buffer-test ()
+  "The most recently used vterm of the perspective is active, ignoring others."
+  (persp-overview-tests--with-vterms (list t2 t3)
+    (should (eq (persp-overview-vterm-active-buffer) t2))
+    (should (persp-overview-vterm--active-p t2))
+    (should-not (persp-overview-vterm--active-p t1))
+    (should-not (persp-overview-vterm--active-p t3))))
+
+(ert-deftest persp-overview-vterm-active-buffer-without-vterms-test ()
+  "With no vterm in the perspective, nothing is active."
+  (persp-overview-tests--with-vterms nil
+    (should-not (persp-overview-vterm-active-buffer))))
+
+(ert-deftest persp-overview-vterm--set-active-test ()
+  "Setting a vterm active moves the perspective's other vterms behind it."
+  (persp-overview-tests--with-vterms (list t1 t2 t3)
+    (should (eq (persp-overview-vterm-active-buffer) t1))
+    (persp-overview-vterm--set-active t3)
+    (should (eq (persp-overview-vterm-active-buffer) t3))
+    (should (persp-overview-vterm--active-p t3))
+    (persp-overview-vterm--set-active t2)
+    (should (eq (persp-overview-vterm-active-buffer) t2))))
+
+(ert-deftest persp-overview-vterm--set-active-leaves-other-perspectives-test ()
+  "Vterms outside the perspective are not moved."
+  (persp-overview-tests--with-vterms (list t1 t2)
+    (persp-overview-vterm--set-active t2)
+    (let ((order (buffer-list)))
+      (should (< (seq-position order t3) (seq-position order t1))))))
 
 (ert-deftest persp-overview-create-uses-only-creating-source-test ()
   "With one creating source, `persp-overview-create' does not prompt."

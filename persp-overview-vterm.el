@@ -27,10 +27,37 @@
 (require 'vterm)
 
 (defun persp-overview-vterm--buffers ()
-  "Return all vterm buffers."
+  "Return all vterm buffers, most recently used first."
   (seq-filter (lambda (buffer)
                 (eq (buffer-local-value 'major-mode buffer) 'vterm-mode))
               (buffer-list)))
+
+(defun persp-overview-vterm--persp-buffers ()
+  "Return the buffers of the current perspective."
+  (persp-current-buffers))
+
+(defun persp-overview-vterm--members ()
+  "Return the vterm buffers of the current perspective, most recently used first."
+  (let ((members (persp-overview-vterm--persp-buffers)))
+    (seq-filter (lambda (buffer) (memq buffer members))
+                (persp-overview-vterm--buffers))))
+
+(defun persp-overview-vterm-active-buffer ()
+  "Return the vterm buffer of the current perspective to go to first, or nil.
+
+That is the most recently used one."
+  (car (persp-overview-vterm--members)))
+
+(defun persp-overview-vterm--active-p (buffer)
+  "Return non-nil when BUFFER is the vterm to go to first."
+  (eq buffer (persp-overview-vterm-active-buffer)))
+
+(defun persp-overview-vterm--set-active (buffer)
+  "Make BUFFER the most recently used vterm of the perspective, without showing it.
+
+Emacs can only move a buffer to the end of its buffer list, so the
+perspective's other vterms are moved there instead."
+  (mapc #'bury-buffer (remq buffer (persp-overview-vterm--members))))
 
 (defun persp-overview-vterm--status (buffer)
   "Return \"Running\" or \"Exited\" for the vterm BUFFER."
@@ -48,6 +75,8 @@
            (:buffers . persp-overview-vterm--buffers)
            (:status . persp-overview-vterm--status)
            (:description . persp-overview-vterm--description)
+           (:active-p . persp-overview-vterm--active-p)
+           (:set-active . persp-overview-vterm--set-active)
            (:create . vterm)))
 
 (provide 'persp-overview-vterm)
