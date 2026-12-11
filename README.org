@@ -14,7 +14,7 @@ An overview buffer for the current [[https://github.com/nex3/perspective-el][per
 | =m=        | Make the buffer the active one for its kind (marked =▶=)      |
 | =r=        | Rename the buffer                                             |
 | =e=        | Edit the description (empty restores the source's own)        |
-| =k=        | Kill the buffer                                               |
+| =k=        | Kill the buffer, after confirming                             |
 | =c=        | Create a buffer of the section at point (asks if not on one)  |
 | =g=        | Refresh                                                       |
 | =q=        | Quit                                                          |

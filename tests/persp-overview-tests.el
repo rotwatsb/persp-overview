@@ -753,6 +753,83 @@ BODY can read the buffer switched to from `switched'."
   "The command takes a raw prefix argument."
   (should (equal (interactive-form 'persp-overview-vterm-toggle) '(interactive "P"))))
 
+(ert-deftest persp-overview-kill-asks-first-test ()
+  "Killing asks naming the kind, buffer and status, and declining keeps it."
+  (let ((a1 (generate-new-buffer "a1"))
+        (question nil)
+        (answer nil))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list `((:name . "A")
+                    (:buffers . ,(lambda () (list a1)))
+                    (:status . ,(lambda (_) (propertize "Working" 'face 'warning)))))
+          (persp-overview-tests--with-overview (list a1)
+            (persp-overview-tests--goto "a1")
+            (cl-letf (((symbol-function 'y-or-n-p)
+                       (lambda (prompt) (setq question prompt) answer)))
+              (setq answer nil)
+              (persp-overview-kill)
+              (should (equal question "Kill A a1 (Working)? "))
+              (should (buffer-live-p a1))
+              (should-not (text-properties-at 0 question))
+              (setq answer t)
+              (persp-overview-kill)
+              (should-not (buffer-live-p a1))
+              (should-not (string-match-p "a1" (buffer-string))))))
+      (when (buffer-live-p a1) (kill-buffer a1)))))
+
+(ert-deftest persp-overview-kill-prompt-without-status-test ()
+  "A kind with no status asks without empty parentheses."
+  (let ((a1 (generate-new-buffer "a1")))
+    (unwind-protect
+        (should (equal (persp-overview--kill-prompt '((:name . "A")) a1)
+                       "Kill A a1? "))
+      (kill-buffer a1))))
+
+(ert-deftest persp-overview-kill-asks-once-for-a-live-process-test ()
+  "A buffer with a running process is not asked about a second time."
+  (let* ((a1 (generate-new-buffer "a1"))
+         (process (make-process :name "persp-overview-test" :buffer a1
+                                :command '("sleep" "30"))))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (persp-overview-tests--source "A" (list a1)))
+          (persp-overview-tests--with-overview (list a1)
+            (persp-overview-tests--goto "a1")
+            (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t))
+                      ((symbol-function 'yes-or-no-p)
+                       (lambda (&rest _) (error "Asked about the running process"))))
+              (persp-overview-kill)
+              (should-not (buffer-live-p a1))
+              (let ((deadline (+ (float-time) 3)))
+                (while (and (process-live-p process) (< (float-time) deadline))
+                  (accept-process-output nil 0.05)))
+              (should-not (process-live-p process)))))
+      (when (process-live-p process) (delete-process process))
+      (when (buffer-live-p a1) (kill-buffer a1)))))
+
+(ert-deftest persp-overview-kill-reports-a-refused-kill-test ()
+  "When something else vetoes the kill, the buffer stays and we say so."
+  (let ((a1 (generate-new-buffer "a1"))
+        (messages nil))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (persp-overview-tests--source "A" (list a1)))
+          (persp-overview-tests--with-overview (list a1)
+            (persp-overview-tests--goto "a1")
+            (with-current-buffer a1
+              (add-hook 'kill-buffer-query-functions #'ignore nil t))
+            (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t))
+                      ((symbol-function 'message)
+                       (lambda (format &rest args)
+                         (push (apply #'format-message format args) messages))))
+              (persp-overview-kill)
+              (should (buffer-live-p a1))
+              (should (member "a1 was not killed" messages)))))
+      (when (buffer-live-p a1)
+        (with-current-buffer a1 (kill-local-variable 'kill-buffer-query-functions))
+        (kill-buffer a1)))))
+
 (ert-deftest persp-overview-create-uses-only-creating-source-test ()
   "With one creating source, `persp-overview-create' does not prompt."
   (let ((created nil))

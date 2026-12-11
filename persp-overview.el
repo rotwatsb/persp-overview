@@ -260,11 +260,38 @@ Sources call this when a buffer's status changes."
   (interactive)
   (pop-to-buffer (persp-overview--buffer-at-point)))
 
+(defun persp-overview--kill-prompt (source buffer)
+  "Return the question that asks whether to kill BUFFER, owned by SOURCE.
+
+Example:
+
+  \"Kill Terminal *vterm-emacs.d* (Running)? \""
+  (let ((status (substring-no-properties
+                 (persp-overview--field source :status buffer))))
+    (format "Kill %s %s%s? "
+            (map-elt source :name)
+            (buffer-name buffer)
+            (if (string-empty-p status)
+                ""
+              (format " (%s)" status)))))
+
 (defun persp-overview-kill ()
-  "Kill the buffer on the current line."
+  "Kill the buffer on the current line, after asking.
+
+Killing an agent-shell ends its session, and killing a terminal ends its
+process.  The confirmation here replaces Emacs's own question about a
+running process, so there is only one."
   (interactive)
-  (kill-buffer (persp-overview--buffer-at-point))
-  (revert-buffer nil t))
+  (let* ((buffer (persp-overview--buffer-at-point))
+         (name (buffer-name buffer)))
+    (when (y-or-n-p (persp-overview--kill-prompt
+                     (persp-overview--source-at-point) buffer))
+      (when-let* ((process (get-buffer-process buffer)))
+        (set-process-query-on-exit-flag process nil))
+      (if (kill-buffer buffer)
+          (message "Killed %s" name)
+        (message "%s was not killed" name))
+      (revert-buffer nil t))))
 
 (defun persp-overview-create ()
   "Create a buffer from the source at point, else ask which source to use."
