@@ -614,18 +614,34 @@ BODY can read the buffer switched to from `switched'."
 
 ;; Plays the part of every command the toggle can reach, recording what it did.
 (defmacro persp-overview-tests--with-toggle-stubs (&rest body)
-  "Run BODY with `visited', `created' and `hidden' recording the toggle."
+  "Run BODY with `visited', `created', `hidden', `sent' and `asked' recorded.
+`created-buffer' is the buffer the stubbed `vterm' returned."
   (declare (indent 0))
   `(let ((visited nil)
          (created 0)
-         (hidden nil))
+         (created-buffer nil)
+         (hidden nil)
+         (sent nil)
+         (asked 0)
+         (answer ""))
      (cl-letf (((symbol-function 'switch-to-buffer)
                 (lambda (buffer &rest _) (setq visited buffer)))
                ((symbol-function 'vterm)
-                (lambda (&optional _arg) (cl-incf created)))
+                (lambda (&optional _arg)
+                  (cl-incf created)
+                  (setq created-buffer (generate-new-buffer "new-vterm"))))
+               ((symbol-function 'vterm-send-string)
+                (lambda (string &rest _) (push string sent)))
+               ((symbol-function 'vterm-send-return)
+                (lambda () (push 'return sent)))
+               ((symbol-function 'read-shell-command)
+                (lambda (&rest _) (cl-incf asked) answer))
                ((symbol-function 'quit-restore-window)
                 (lambda (&optional window how) (setq hidden (list window how)))))
-       ,@body)))
+       (unwind-protect
+           (progn ,@body)
+         (when (buffer-live-p created-buffer)
+           (kill-buffer created-buffer))))))
 
 (ert-deftest persp-overview-vterm-toggle-test ()
   "From another buffer, toggling goes to the active vterm."
@@ -635,15 +651,18 @@ BODY can read the buffer switched to from `switched'."
         (persp-overview-vterm-toggle)
         (should (eq visited t2))
         (should (= created 0))
+        (should (= asked 0))
         (should-not hidden)))))
 
 (ert-deftest persp-overview-vterm-toggle-creates-when-none-test ()
-  "With no vterm in the perspective, toggling creates one."
+  "With no vterm in the perspective, toggling creates a plain one."
   (persp-overview-tests--with-toggle-stubs
     (persp-overview-tests--with-vterms nil
       (with-temp-buffer
         (persp-overview-vterm-toggle)
         (should (= created 1))
+        (should (= asked 0))
+        (should-not sent)
         (should-not visited)
         (should-not hidden)))))
 
@@ -657,18 +676,78 @@ BODY can read the buffer switched to from `switched'."
         (should (= created 0))
         (should-not visited)))))
 
-(ert-deftest persp-overview-vterm-toggle-with-prefix-creates-test ()
-  "A prefix argument starts a new vterm from anywhere, hiding nothing."
+(ert-deftest persp-overview-vterm-toggle-with-prefix-asks-for-a-command-test ()
+  "A prefix argument starts a new vterm running the command asked for."
   (persp-overview-tests--with-toggle-stubs
     (persp-overview-tests--with-vterms (list t2 t3)
+      (setq answer "  npm run dev  ")
       (with-temp-buffer
-        (persp-overview-vterm-toggle '(4))
-        (should (= created 1)))
-      (with-current-buffer t2
-        (persp-overview-vterm-toggle '(4))
-        (should (= created 2)))
+        (persp-overview-vterm-toggle '(4)))
+      (should (= created 1))
+      (should (= asked 1))
+      (should (equal (reverse sent) '("npm run dev" return)))
+      (should (equal (buffer-local-value 'persp-overview-vterm--command created-buffer)
+                     "npm run dev"))
       (should-not visited)
+      (should-not hidden)
+      (with-current-buffer t2
+        (persp-overview-vterm-toggle '(4)))
+      (should (= created 2))
       (should-not hidden))))
+
+(ert-deftest persp-overview-vterm-toggle-with-prefix-and-no-command-test ()
+  "An empty answer starts a plain shell."
+  (persp-overview-tests--with-toggle-stubs
+    (persp-overview-tests--with-vterms (list t2)
+      (setq answer "   ")
+      (with-temp-buffer
+        (persp-overview-vterm-toggle '(4)))
+      (should (= created 1))
+      (should-not sent)
+      (should-not (buffer-local-value 'persp-overview-vterm--command created-buffer)))))
+
+(ert-deftest persp-overview-vterm-toggle-with-string-runs-it-test ()
+  "From Lisp, a string argument is the command, without asking."
+  (persp-overview-tests--with-toggle-stubs
+    (persp-overview-tests--with-vterms (list t2)
+      (with-temp-buffer
+        (persp-overview-vterm-toggle "make watch"))
+      (should (= asked 0))
+      (should (equal (reverse sent) '("make watch" return))))))
+
+(ert-deftest persp-overview-vterm-new-test ()
+  "Only a prefix argument asks for a command."
+  (persp-overview-tests--with-toggle-stubs
+    (setq answer "tail -f log")
+    (let ((current-prefix-arg nil))
+      (call-interactively #'persp-overview-vterm-new))
+    (should (= asked 0))
+    (should-not sent)
+    (let ((current-prefix-arg '(4)))
+      (call-interactively #'persp-overview-vterm-new))
+    (should (= asked 1))
+    (should (equal (reverse sent) '("tail -f log" return)))
+    (should (= created 2))
+    (should (equal (persp-overview-vterm-new "ls") created-buffer))
+    (should (equal (buffer-local-value 'persp-overview-vterm--command created-buffer)
+                   "ls"))))
+
+(ert-deftest persp-overview-vterm--description-test ()
+  "The description is the command the vterm runs, else its directory."
+  (with-temp-buffer
+    (setq default-directory "/tmp/")
+    (should (equal (persp-overview-vterm--description (current-buffer)) "/tmp/"))
+    (setq persp-overview-vterm--command "npm run dev")
+    (should (equal (persp-overview-vterm--description (current-buffer))
+                   "npm run dev"))))
+
+(ert-deftest persp-overview-vterm-registers-new-as-create-test ()
+  "The overview's create key uses the command-aware constructor."
+  (should (eq (map-elt (seq-find (lambda (source)
+                                   (equal (map-elt source :name) "Terminal"))
+                                 persp-overview--sources)
+                       :create)
+              'persp-overview-vterm-new)))
 
 (ert-deftest persp-overview-vterm-toggle-is-prefix-aware-test ()
   "The command takes a raw prefix argument."

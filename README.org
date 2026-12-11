@@ -71,7 +71,10 @@ Bind these in a kind's mode map, for example =vterm-mode-map=:
 #+end_src
 
 - =persp-overview-cycle-next= and =-prev= step through the buffers of the current buffer's kind, in name order so the order does not change as you use them. By default that means the kind's buffers in the current perspective. The agent-shell source narrows it to the shells of the current project.
-- =persp-overview-vterm-toggle= goes to the active vterm, creating one if there is none. From a vterm it hides the window instead, as =agent-shell= does for a shell. With a prefix argument (=C-u=) it starts a new vterm even when one exists.
+- =persp-overview-vterm-toggle= goes to the active vterm, creating one if there is none. From a vterm it hides the window instead, as =agent-shell= does for a shell. With a prefix argument (=C-u=) it starts a new vterm and asks for a command to run in it; an empty answer starts a plain shell. From Lisp, a string argument is the command.
+- =persp-overview-vterm-new= creates a vterm, running a command in it when given one (interactively, with a prefix argument). It is what =c= uses in the overview, so =C-u c= on the Terminal section asks for a command.
+
+A command is typed into the new vterm's shell, so the shell stays open after the command finishes. The overview shows the command as the terminal's description, until you change it with =e=.
 
 ** Development
 
