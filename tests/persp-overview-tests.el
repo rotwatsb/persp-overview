@@ -12,7 +12,8 @@
 (defmacro persp-overview-tests--with-sources (sources &rest body)
   "Run BODY with SOURCES registered and no other sources."
   (declare (indent 1))
-  `(let ((persp-overview--sources nil))
+  `(let ((persp-overview--sources nil)
+         (persp-overview-mode-map (copy-keymap persp-overview-mode-map)))
      (dolist (source ,sources)
        (persp-overview-register-source :source source))
      ,@body))
@@ -204,6 +205,90 @@
             (persp-overview-tests--goto "A (1)")
             (should-error (persp-overview-visit-other-window) :type 'user-error)))
       (kill-buffer a1))))
+
+(ert-deftest persp-overview-register-source-binds-key-test ()
+  "A source's :key jumps to its section."
+  (persp-overview-tests--with-sources
+      (list '((:name . "Term") (:buffers . ignore) (:key . "t")))
+    (should (eq (keymap-lookup persp-overview-mode-map "t") 'persp-overview-jump))
+    (persp-overview-register-source
+     :source '((:name . "Term") (:buffers . ignore) (:key . "t")))))
+
+(ert-deftest persp-overview-register-source-rejects-taken-key-test ()
+  "A :key that is already bound is an error."
+  (persp-overview-tests--with-sources nil
+    (should-error (persp-overview-register-source
+                   :source '((:name . "A") (:buffers . ignore) (:key . "n"))))
+    (should-error (persp-overview-register-source
+                   :source '((:name . "A") (:buffers . ignore) (:key . "o"))))
+    (persp-overview-register-source
+     :source '((:name . "B") (:buffers . ignore) (:key . "b")))
+    (should-error (persp-overview-register-source
+                   :source '((:name . "C") (:buffers . ignore) (:key . "b"))))))
+
+(ert-deftest persp-overview-jump-test ()
+  "Typing a source's key moves to the first buffer of its section."
+  (let ((a1 (generate-new-buffer "a1"))
+        (b1 (generate-new-buffer "b1"))
+        (b2 (generate-new-buffer "b2")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (append (persp-overview-tests--source "A" (list a1)) '((:key . "a")))
+                  (append (persp-overview-tests--source "B" (list b1 b2)) '((:key . "b")))
+                  (append (persp-overview-tests--source "C" nil) '((:key . "x"))))
+          (persp-overview-tests--with-overview (list a1 b1 b2)
+            (let ((last-command-event ?b))
+              (persp-overview-jump))
+            (should (string-prefix-p "b1" (persp-overview-tests--line)))
+            (let ((last-command-event ?a))
+              (persp-overview-jump))
+            (should (string-prefix-p "a1" (persp-overview-tests--line)))
+            (let ((last-command-event ?x))
+              (should-error (persp-overview-jump) :type 'user-error))
+            (persp-overview-tests--goto "B (2)")
+            (magit-section-hide (magit-current-section))
+            (persp-overview-tests--goto "a1")
+            (let ((last-command-event ?b))
+              (persp-overview-jump))
+            (should (equal (persp-overview-tests--line) "B (2)"))))
+      (mapc #'kill-buffer (list a1 b1 b2)))))
+
+(ert-deftest persp-overview-return-test ()
+  "Returning goes to the origin buffer, or quits when it is gone."
+  (let ((origin (generate-new-buffer "origin"))
+        (visited nil)
+        (quit nil))
+    (cl-letf (((symbol-function 'switch-to-buffer)
+               (lambda (buffer &rest _) (setq visited buffer)))
+              ((symbol-function 'quit-window)
+               (lambda (&rest _) (setq quit t))))
+      (with-temp-buffer
+        (setq persp-overview--origin origin)
+        (persp-overview-return)
+        (should (eq visited origin))
+        (should-not quit)
+        (kill-buffer origin)
+        (persp-overview-return)
+        (should quit)))))
+
+(ert-deftest persp-overview-remembers-origin-test ()
+  "The overview remembers where it was opened from, even when reopened."
+  (let ((origin (generate-new-buffer "origin"))
+        (persp-mode t))
+    (unwind-protect
+        (cl-letf (((symbol-function 'persp-current-name) (lambda () "test"))
+                  ((symbol-function 'persp-overview--persp-buffers) #'ignore))
+          (persp-overview-tests--with-sources nil
+            (with-current-buffer origin
+              (persp-overview))
+            (let ((overview (get-buffer "*persp-overview: test*")))
+              (should (eq (buffer-local-value 'persp-overview--origin overview)
+                          origin))
+              (with-current-buffer overview
+                (persp-overview))
+              (should (eq (buffer-local-value 'persp-overview--origin overview)
+                          origin)))))
+      (mapc #'kill-buffer (list origin "*persp-overview: test*")))))
 
 (ert-deftest persp-overview-create-uses-only-creating-source-test ()
   "With one creating source, `persp-overview-create' does not prompt."

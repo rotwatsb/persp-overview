@@ -44,6 +44,7 @@
 
 (persp-overview-register-source
  :source '((:name . "Terminal")
+           (:key . "v")
            (:buffers . persp-overview-vterm--buffers)
            (:status . persp-overview-vterm--status)
            (:description . persp-overview-vterm--description)

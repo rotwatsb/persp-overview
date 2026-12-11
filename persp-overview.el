@@ -43,7 +43,8 @@
 ;; returning candidate buffers (it need not know about perspectives).
 ;; Both are required.  :status and :description are functions of a buffer
 ;; returning a string or nil.  :create is an interactive command that
-;; makes a new buffer.
+;; makes a new buffer.  :key is an optional single-character string that
+;; jumps to the source's section, for example "v".
 
 ;;; Code:
 
@@ -62,8 +63,16 @@
 (defvar-local persp-overview--persp-name nil
   "Name of the perspective the current overview buffer shows.")
 
+(defvar-local persp-overview--origin nil
+  "Buffer that was current when the current overview buffer was opened.")
+
+(defvar persp-overview-mode-map)
+
 (cl-defun persp-overview-register-source (&key source)
   "Register SOURCE, replacing any registered source with the same :name.
+
+When SOURCE has a :key, bind it in `persp-overview-mode-map' to jump to
+the source's section.  Signal an error if the key is already taken.
 
 See the Commentary of `persp-overview' for the shape of SOURCE.
 
@@ -71,11 +80,22 @@ Example:
 
   (persp-overview-register-source
    :source \\='((:name . \"Terminal\")
-              (:buffers . my-terminal-buffers)))"
+              (:buffers . my-terminal-buffers)
+              (:key . \"t\")))"
   (unless (map-elt source :name)
     (error "Source is missing :name"))
   (unless (map-elt source :buffers)
     (error "Source %s is missing :buffers" (map-elt source :name)))
+  (when-let* ((key (map-elt source :key)))
+    (unless (and (memq (keymap-lookup persp-overview-mode-map key nil t)
+                       '(nil undefined persp-overview-jump))
+                 (not (seq-find (lambda (other)
+                                  (and (equal (map-elt other :key) key)
+                                       (not (equal (map-elt other :name)
+                                                   (map-elt source :name)))))
+                                persp-overview--sources)))
+      (error "Key %s of source %s is already bound" key (map-elt source :name)))
+    (keymap-set persp-overview-mode-map key #'persp-overview-jump))
   (setq persp-overview--sources
         (append (seq-remove (lambda (registered)
                               (equal (map-elt registered :name)
@@ -280,10 +300,45 @@ heading, `next' moves to the section's first buffer."
          (car (magit-section-siblings kind 'prev)))
        (user-error "No previous section"))))
 
+(defun persp-overview--goto-source (name)
+  "Move to the first buffer of the section called NAME.
+
+Land on the section's heading instead when it is collapsed."
+  (let ((section (and magit-root-section
+                      (seq-find (lambda (child)
+                                  (equal (oref child value) name))
+                                (oref magit-root-section children)))))
+    (unless section
+      (user-error "No %s buffers in this perspective" name))
+    (magit-section-goto (or (and (not (oref section hidden))
+                                 (car (oref section children)))
+                            section))))
+
+(defun persp-overview-jump ()
+  "Move to the section of the source bound to the key just typed."
+  (interactive)
+  (let ((source (seq-find (lambda (source)
+                            (equal (map-elt source :key)
+                                   (string last-command-event)))
+                          persp-overview--sources)))
+    (unless source
+      (user-error "No source is bound to %c" last-command-event))
+    (persp-overview--goto-source (map-elt source :name))))
+
+(defun persp-overview-return ()
+  "Return to the buffer that was current when the overview was opened.
+
+Quit the overview instead when that buffer has been killed."
+  (interactive)
+  (if (buffer-live-p persp-overview--origin)
+      (switch-to-buffer persp-overview--origin)
+    (quit-window)))
+
 (defvar-keymap persp-overview-mode-map
   :doc "Keymap for `persp-overview-mode'."
   "RET" #'persp-overview-visit
-  "o" #'persp-overview-visit-other-window
+  "o" #'persp-overview-return
+  "C-o" #'persp-overview-visit-other-window
   "k" #'persp-overview-kill
   "c" #'persp-overview-create
   "g" #'revert-buffer
@@ -305,17 +360,23 @@ heading, `next' moves to the section's first buffer."
 (defun persp-overview ()
   "Show the buffers of the current perspective, a section per kind.
 
-The overview opens in the selected window.  New buffers it creates start
-in the directory of the buffer it was opened from."
+The overview opens in the selected window.  \\<persp-overview-mode-map>\\[persp-overview-return] there
+returns to the buffer it was opened from.  New buffers it creates start in
+that buffer's directory."
   (interactive)
   (unless (bound-and-true-p persp-mode)
     (user-error "Enable `persp-mode' first"))
-  (let ((name (persp-current-name))
-        (directory default-directory))
-    (with-current-buffer (get-buffer-create (format "*persp-overview: %s*" name))
+  (let* ((name (persp-current-name))
+         (directory default-directory)
+         (overview (get-buffer-create (format "*persp-overview: %s*" name)))
+         (origin (if (eq overview (current-buffer))
+                     (buffer-local-value 'persp-overview--origin overview)
+                   (current-buffer))))
+    (with-current-buffer overview
       (unless (derived-mode-p 'persp-overview-mode)
         (persp-overview-mode))
       (setq persp-overview--persp-name name)
+      (setq persp-overview--origin origin)
       (setq default-directory directory)
       (revert-buffer nil t)
       (pop-to-buffer-same-window (current-buffer)))))

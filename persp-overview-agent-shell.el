@@ -98,6 +98,7 @@ EVENT is an alist as `agent-shell-subscribe-to' documents, for example:
 
 (persp-overview-register-source
  :source '((:name . "Agent")
+           (:key . "a")
            (:buffers . persp-overview-agent-shell--buffers)
            (:status . persp-overview-agent-shell--status)
            (:description . persp-overview-agent-shell--description)

@@ -5,7 +5,9 @@ An overview buffer for the current [[https://github.com/nex3/perspective-el][per
 | Key        | Action                                                        |
 |------------+---------------------------------------------------------------|
 | =RET=      | Visit the buffer; on a heading, collapse or expand the section |
-| =o=        | Visit in another window                                       |
+| =o=        | Return to the buffer you opened the overview from             |
+| =C-o=      | Visit the buffer in another window                            |
+| =a= / =v=  | Jump to the Agent / Terminal section                          |
 | =n= / =p=  | Next / previous buffer, staying within the section            |
 | =M-n= / =M-p= | Next / previous section heading                            |
 | =TAB=      | Collapse or expand the section                                |
@@ -41,6 +43,7 @@ A source is an alist registered with =persp-overview-register-source=:
 - =:buffers= (required): function returning candidate buffers. It need not know about perspectives; the overview keeps only those in the current one.
 - =:status=, =:description=: functions of a buffer returning a string or nil.
 - =:create=: interactive command making a new buffer.
+- =:key=: single-character string that jumps to the source's section, for example ="v"=. It lands on the section's first buffer, or on its heading when collapsed. Registration signals an error if the key is already taken.
 
 Call =persp-overview-refresh= when a buffer's status changes. It coalesces bursts of calls and only touches overviews that are visible.
 
