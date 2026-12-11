@@ -60,16 +60,20 @@ perspective's other vterms are moved there instead."
   (mapc #'bury-buffer (remq buffer (persp-overview-vterm--members))))
 
 ;;;###autoload
-(defun persp-overview-vterm-toggle ()
-  "Switch to the active vterm of the perspective, or create one.
+(defun persp-overview-vterm-toggle (&optional new)
+  "Switch to the active vterm of the perspective, or create one if there is none.
 
-From a vterm buffer, create a new one instead."
-  (interactive)
-  (if (derived-mode-p 'vterm-mode)
-      (call-interactively #'vterm)
-    (if-let* ((active (persp-overview-vterm-active-buffer)))
-        (switch-to-buffer active)
-      (call-interactively #'vterm))))
+With a prefix argument NEW, create a new vterm even when there is one.
+
+Example:
+
+  \\[persp-overview-vterm-toggle]                      go to the active vterm
+  \\[universal-argument] \\[persp-overview-vterm-toggle]  start another one"
+  (interactive "P")
+  (if-let* (((not new))
+            (active (persp-overview-vterm-active-buffer)))
+      (switch-to-buffer active)
+    (vterm)))
 
 (defun persp-overview-vterm--status (buffer)
   "Return \"Running\" or \"Exited\" for the vterm BUFFER."

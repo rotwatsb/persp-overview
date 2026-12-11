@@ -613,25 +613,57 @@ BODY can read the buffer switched to from `switched'."
       (mapc #'kill-buffer (list s1 s2)))))
 
 (ert-deftest persp-overview-vterm-toggle-test ()
-  "Toggling goes to the active vterm, or creates one."
+  "Toggling goes to the active vterm, from anywhere, without creating one."
   (let ((visited nil)
         (created 0))
     (cl-letf (((symbol-function 'switch-to-buffer)
                (lambda (buffer &rest _) (setq visited buffer)))
               ((symbol-function 'vterm)
-               (lambda (&optional _arg) (interactive) (cl-incf created))))
+               (lambda (&optional _arg) (cl-incf created))))
       (persp-overview-tests--with-vterms (list t2 t3)
         (with-temp-buffer
           (persp-overview-vterm-toggle)
-          (should (eq visited t2))
-          (should (= created 0)))
-        (with-current-buffer t2
+          (should (eq visited t2)))
+        (setq visited nil)
+        (with-current-buffer t3
           (persp-overview-vterm-toggle)
-          (should (= created 1))))
+          (should (eq visited t2)))
+        (should (= created 0))))))
+
+(ert-deftest persp-overview-vterm-toggle-creates-when-none-test ()
+  "With no vterm in the perspective, toggling creates one."
+  (let ((visited nil)
+        (created 0))
+    (cl-letf (((symbol-function 'switch-to-buffer)
+               (lambda (buffer &rest _) (setq visited buffer)))
+              ((symbol-function 'vterm)
+               (lambda (&optional _arg) (cl-incf created))))
       (persp-overview-tests--with-vterms nil
         (with-temp-buffer
           (persp-overview-vterm-toggle)
+          (should (= created 1))
+          (should-not visited))))))
+
+(ert-deftest persp-overview-vterm-toggle-with-prefix-creates-test ()
+  "A prefix argument starts a new vterm even when one exists."
+  (let ((visited nil)
+        (created 0))
+    (cl-letf (((symbol-function 'switch-to-buffer)
+               (lambda (buffer &rest _) (setq visited buffer)))
+              ((symbol-function 'vterm)
+               (lambda (&optional _arg) (cl-incf created))))
+      (persp-overview-tests--with-vterms (list t2 t3)
+        (with-temp-buffer
+          (persp-overview-vterm-toggle '(4))
+          (should (= created 1))
+          (should-not visited))
+        (with-current-buffer t2
+          (persp-overview-vterm-toggle '(4))
           (should (= created 2)))))))
+
+(ert-deftest persp-overview-vterm-toggle-is-prefix-aware-test ()
+  "The command takes a raw prefix argument."
+  (should (equal (interactive-form 'persp-overview-vterm-toggle) '(interactive "P"))))
 
 (ert-deftest persp-overview-create-uses-only-creating-source-test ()
   "With one creating source, `persp-overview-create' does not prompt."
