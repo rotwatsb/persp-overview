@@ -59,6 +59,18 @@ Emacs can only move a buffer to the end of its buffer list, so the
 perspective's other vterms are moved there instead."
   (mapc #'bury-buffer (remq buffer (persp-overview-vterm--members))))
 
+;;;###autoload
+(defun persp-overview-vterm-toggle ()
+  "Switch to the active vterm of the perspective, or create one.
+
+From a vterm buffer, create a new one instead."
+  (interactive)
+  (if (derived-mode-p 'vterm-mode)
+      (call-interactively #'vterm)
+    (if-let* ((active (persp-overview-vterm-active-buffer)))
+        (switch-to-buffer active)
+      (call-interactively #'vterm))))
+
 (defun persp-overview-vterm--status (buffer)
   "Return \"Running\" or \"Exited\" for the vterm BUFFER."
   (if (process-live-p (get-buffer-process buffer))

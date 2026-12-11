@@ -49,7 +49,9 @@
 ;; for kinds that need more than `rename-buffer'.  :active-p is an
 ;; optional function of a buffer that is non-nil for the buffer the kind's
 ;; commands go to first, and :set-active an optional function of a buffer
-;; that makes it so.
+;; that makes it so.  :peers is an optional function of a buffer returning
+;; the buffers `persp-overview-cycle-next' steps through from it; it
+;; defaults to the source's buffers in the current perspective.
 
 ;;; Code:
 
@@ -413,6 +415,64 @@ Quit the overview instead when that buffer has been killed."
   (if (buffer-live-p persp-overview--origin)
       (switch-to-buffer persp-overview--origin)
     (quit-window)))
+
+(defun persp-overview--source-of (buffer)
+  "Return the registered source that BUFFER belongs to, or nil."
+  (seq-find (lambda (source)
+              (memq buffer (funcall (map-elt source :buffers))))
+            persp-overview--sources))
+
+(defun persp-overview--peers (source buffer)
+  "Return the buffers of SOURCE that BUFFER cycles through, sorted by name.
+
+Without a :peers function, those are SOURCE's buffers in the current
+perspective.
+
+Example:
+
+  (persp-overview--peers source (current-buffer))
+  => (#<buffer *vterm-a*> #<buffer *vterm-b*>)"
+  (sort (seq-filter
+         #'buffer-live-p
+         (if-let* ((function (map-elt source :peers)))
+             (funcall function buffer)
+           (let ((members (persp-overview--persp-buffers (persp-current-name))))
+             (seq-filter (lambda (candidate) (memq candidate members))
+                         (funcall (map-elt source :buffers))))))
+        (lambda (a b)
+          (string< (buffer-name a) (buffer-name b)))))
+
+(defun persp-overview--cycle (direction)
+  "Switch DIRECTION (1 or -1) places along the current buffer's peers.
+
+The order is by buffer name, so it does not change as buffers are used."
+  (let* ((source (or (persp-overview--source-of (current-buffer))
+                     (user-error "Not in a buffer of a registered kind")))
+         (peers (persp-overview--peers source (current-buffer)))
+         (index (seq-position peers (current-buffer))))
+    (unless peers
+      (user-error "No %s buffers to cycle through" (map-elt source :name)))
+    (switch-to-buffer
+     (nth (cond (index (mod (+ index direction) (length peers)))
+                ((> direction 0) 0)
+                (t (1- (length peers))))
+          peers))))
+
+;;;###autoload
+(defun persp-overview-cycle-next ()
+  "Switch to the next buffer of the current buffer's kind.
+
+Peers are the kind's buffers in the current perspective, in name order."
+  (interactive)
+  (persp-overview--cycle 1))
+
+;;;###autoload
+(defun persp-overview-cycle-prev ()
+  "Switch to the previous buffer of the current buffer's kind.
+
+Peers are the kind's buffers in the current perspective, in name order."
+  (interactive)
+  (persp-overview--cycle -1))
 
 (defvar-keymap persp-overview-mode-map
   :doc "Keymap for `persp-overview-mode'."

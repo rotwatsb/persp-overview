@@ -109,6 +109,11 @@ project's other shells, and their viewports, are moved there instead."
       (bury-buffer viewport))
     (bury-buffer peer)))
 
+(defun persp-overview-agent-shell--peers (buffer)
+  "Return the shells of BUFFER's project, which cycling steps through."
+  (with-current-buffer buffer
+    (agent-shell-project-buffers)))
+
 (defun persp-overview-agent-shell--on-event (event)
   "Refresh the overview when EVENT is one that changes a session's row.
 
@@ -139,6 +144,7 @@ EVENT is an alist as `agent-shell-subscribe-to' documents, for example:
            (:rename . persp-overview-agent-shell--rename)
            (:active-p . persp-overview-agent-shell--active-p)
            (:set-active . persp-overview-agent-shell--set-active)
+           (:peers . persp-overview-agent-shell--peers)
            (:create . agent-shell-new-shell)))
 
 (provide 'persp-overview-agent-shell)

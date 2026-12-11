@@ -49,6 +49,7 @@ A source is an alist registered with =persp-overview-register-source=:
 - =:rename=: function of a buffer and a new name, for kinds that =rename-buffer= would break. Defaults to =rename-buffer=.
 - =:active-p=: function of a buffer, non-nil for the buffer the kind's commands go to first. The overview marks that row with =▶=.
 - =:set-active=: function of a buffer that makes it the active one without displaying it, for =m=.
+- =:peers=: function of a buffer returning the buffers cycling steps through from it. Defaults to the source's buffers in the current perspective.
 - =:key=: single-character string that jumps to the source's section, for example ="v"=. It lands on the section's first buffer, or on its heading when collapsed. Registration signals an error if the key is already taken.
 
 Call =persp-overview-refresh= when a buffer's status changes. It coalesces bursts of calls and only touches overviews that are visible.
@@ -58,6 +59,19 @@ Call =persp-overview-refresh= when a buffer's status changes. It coalesces burst
 The active agent-shell is the one =agent-shell= (and sending a region or file) uses from a non-agent buffer: the most recently used shell of the project. The active terminal is the most recently used vterm of the perspective, available as =(persp-overview-vterm-active-buffer)= for commands such as a vterm toggle.
 
 Emacs cannot move a buffer to the front of its buffer list without showing it, so =m= moves the others to the end instead. Visiting another buffer of the kind afterwards makes that one active again.
+
+** Moving between buffers
+
+Bind these in a kind's mode map, for example =vterm-mode-map=:
+
+#+begin_src emacs-lisp
+  (define-key vterm-mode-map (kbd "C-c C-n") #'persp-overview-cycle-next)
+  (define-key vterm-mode-map (kbd "C-c C-p") #'persp-overview-cycle-prev)
+  (global-set-key (kbd "C-x C-v") #'persp-overview-vterm-toggle)
+#+end_src
+
+- =persp-overview-cycle-next= and =-prev= step through the buffers of the current buffer's kind, in name order so the order does not change as you use them. By default that means the kind's buffers in the current perspective. The agent-shell source narrows it to the shells of the current project.
+- =persp-overview-vterm-toggle= goes to the active vterm, or creates one, and from a vterm creates a new one.
 
 ** Development
 

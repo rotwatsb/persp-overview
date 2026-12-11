@@ -506,6 +506,133 @@
     (let ((order (buffer-list)))
       (should (< (seq-position order t3) (seq-position order t1))))))
 
+(defmacro persp-overview-tests--with-cycling (members &rest body)
+  "Run BODY with the perspective holding MEMBERS and `switch-to-buffer' recorded.
+BODY can read the buffer switched to from `switched'."
+  (declare (indent 1))
+  `(let ((switched nil))
+     (cl-letf (((symbol-function 'persp-current-name) (lambda () "test"))
+               ((symbol-function 'persp-overview--persp-buffers)
+                (lambda (_name) ,members))
+               ((symbol-function 'switch-to-buffer)
+                (lambda (buffer &rest _) (setq switched buffer))))
+       ,@body)))
+
+(ert-deftest persp-overview-cycle-test ()
+  "Cycling steps through the kind's buffers in name order and wraps."
+  (let ((b (generate-new-buffer "b"))
+        (a (generate-new-buffer "a"))
+        (c (generate-new-buffer "c"))
+        (other (generate-new-buffer "other")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (persp-overview-tests--source "K" (list b a c))
+                  (persp-overview-tests--source "Other" (list other)))
+          (persp-overview-tests--with-cycling (list a b c other)
+            (with-current-buffer a
+              (persp-overview-cycle-next)
+              (should (eq switched b))
+              (persp-overview-cycle-prev)
+              (should (eq switched c)))
+            (with-current-buffer c
+              (persp-overview-cycle-next)
+              (should (eq switched a)))
+            (with-current-buffer other
+              (persp-overview-cycle-next)
+              (should (eq switched other)))))
+      (mapc #'kill-buffer (list a b c other)))))
+
+(ert-deftest persp-overview-cycle-stays-in-perspective-test ()
+  "Buffers of the kind outside the perspective are skipped."
+  (let ((a (generate-new-buffer "a"))
+        (b (generate-new-buffer "b"))
+        (c (generate-new-buffer "c")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (persp-overview-tests--source "K" (list a b c)))
+          (persp-overview-tests--with-cycling (list a c)
+            (with-current-buffer a
+              (persp-overview-cycle-next)
+              (should (eq switched c)))))
+      (mapc #'kill-buffer (list a b c)))))
+
+(ert-deftest persp-overview-cycle-uses-source-peers-test ()
+  "A source's :peers decides what cycling steps through."
+  (let ((a (generate-new-buffer "a"))
+        (b (generate-new-buffer "b"))
+        (c (generate-new-buffer "c")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (append (persp-overview-tests--source "K" (list a b c))
+                          `((:peers . ,(lambda (_buffer) (list a c))))))
+          (persp-overview-tests--with-cycling nil
+            (with-current-buffer a
+              (persp-overview-cycle-next)
+              (should (eq switched c)))))
+      (mapc #'kill-buffer (list a b c)))))
+
+(ert-deftest persp-overview-cycle-single-and-unknown-test ()
+  "A lone buffer stays put, and a buffer of no kind is an error."
+  (let ((a (generate-new-buffer "a"))
+        (plain (generate-new-buffer "plain")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (persp-overview-tests--source "K" (list a)))
+          (persp-overview-tests--with-cycling (list a)
+            (with-current-buffer a
+              (persp-overview-cycle-next)
+              (should (eq switched a)))
+            (with-current-buffer plain
+              (should-error (persp-overview-cycle-next) :type 'user-error))))
+      (mapc #'kill-buffer (list a plain)))))
+
+(ert-deftest persp-overview-cycle-outside-perspective-test ()
+  "A buffer not in the perspective enters the cycle at either end."
+  (let ((a (generate-new-buffer "a"))
+        (b (generate-new-buffer "b"))
+        (z (generate-new-buffer "z")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (persp-overview-tests--source "K" (list a b z)))
+          (persp-overview-tests--with-cycling (list a b)
+            (with-current-buffer z
+              (persp-overview-cycle-next)
+              (should (eq switched a))
+              (persp-overview-cycle-prev)
+              (should (eq switched b)))))
+      (mapc #'kill-buffer (list a b z)))))
+
+(ert-deftest persp-overview-agent-shell--peers-test ()
+  "Cycling steps through the shells of the project."
+  (let ((s1 (generate-new-buffer "s1"))
+        (s2 (generate-new-buffer "s2")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'agent-shell-project-buffers)
+                   (lambda (&optional _cwd) (list s1 s2))))
+          (should (equal (persp-overview-agent-shell--peers s1) (list s1 s2))))
+      (mapc #'kill-buffer (list s1 s2)))))
+
+(ert-deftest persp-overview-vterm-toggle-test ()
+  "Toggling goes to the active vterm, or creates one."
+  (let ((visited nil)
+        (created 0))
+    (cl-letf (((symbol-function 'switch-to-buffer)
+               (lambda (buffer &rest _) (setq visited buffer)))
+              ((symbol-function 'vterm)
+               (lambda (&optional _arg) (interactive) (cl-incf created))))
+      (persp-overview-tests--with-vterms (list t2 t3)
+        (with-temp-buffer
+          (persp-overview-vterm-toggle)
+          (should (eq visited t2))
+          (should (= created 0)))
+        (with-current-buffer t2
+          (persp-overview-vterm-toggle)
+          (should (= created 1))))
+      (persp-overview-tests--with-vterms nil
+        (with-temp-buffer
+          (persp-overview-vterm-toggle)
+          (should (= created 2)))))))
+
 (ert-deftest persp-overview-create-uses-only-creating-source-test ()
   "With one creating source, `persp-overview-create' does not prompt."
   (let ((created nil))
