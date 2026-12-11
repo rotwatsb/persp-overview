@@ -71,7 +71,7 @@ Bind these in a kind's mode map, for example =vterm-mode-map=:
 #+end_src
 
 - =persp-overview-cycle-next= and =-prev= step through the buffers of the current buffer's kind, in name order so the order does not change as you use them. By default that means the kind's buffers in the current perspective. The agent-shell source narrows it to the shells of the current project.
-- =persp-overview-vterm-toggle= goes to the active vterm, or creates one if there is none. With a prefix argument (=C-u=) it starts a new one even when one exists.
+- =persp-overview-vterm-toggle= goes to the active vterm, creating one if there is none. From a vterm it hides the window instead, as =agent-shell= does for a shell. With a prefix argument (=C-u=) it starts a new vterm even when one exists.
 
 ** Development
 

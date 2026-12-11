@@ -61,19 +61,27 @@ perspective's other vterms are moved there instead."
 
 ;;;###autoload
 (defun persp-overview-vterm-toggle (&optional new)
-  "Switch to the active vterm of the perspective, or create one if there is none.
+  "Show the active vterm of the perspective, or hide the one you are in.
+
+From another buffer, switch to the active vterm, creating one if there
+is none.  From a vterm, hide its window, as `agent-shell-toggle' does for
+a shell.
 
 With a prefix argument NEW, create a new vterm even when there is one.
 
 Example:
 
-  \\[persp-overview-vterm-toggle]                      go to the active vterm
+  \\[persp-overview-vterm-toggle]                      show, or hide
   \\[universal-argument] \\[persp-overview-vterm-toggle]  start another one"
   (interactive "P")
-  (if-let* (((not new))
-            (active (persp-overview-vterm-active-buffer)))
-      (switch-to-buffer active)
-    (vterm)))
+  (cond (new
+         (vterm))
+        ((derived-mode-p 'vterm-mode)
+         (quit-restore-window (selected-window) 'bury))
+        ((persp-overview-vterm-active-buffer)
+         (switch-to-buffer (persp-overview-vterm-active-buffer)))
+        (t
+         (vterm))))
 
 (defun persp-overview-vterm--status (buffer)
   "Return \"Running\" or \"Exited\" for the vterm BUFFER."

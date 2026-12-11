@@ -612,54 +612,63 @@ BODY can read the buffer switched to from `switched'."
           (should (equal (persp-overview-agent-shell--peers s1) (list s1 s2))))
       (mapc #'kill-buffer (list s1 s2)))))
 
+;; Plays the part of every command the toggle can reach, recording what it did.
+(defmacro persp-overview-tests--with-toggle-stubs (&rest body)
+  "Run BODY with `visited', `created' and `hidden' recording the toggle."
+  (declare (indent 0))
+  `(let ((visited nil)
+         (created 0)
+         (hidden nil))
+     (cl-letf (((symbol-function 'switch-to-buffer)
+                (lambda (buffer &rest _) (setq visited buffer)))
+               ((symbol-function 'vterm)
+                (lambda (&optional _arg) (cl-incf created)))
+               ((symbol-function 'quit-restore-window)
+                (lambda (&optional window how) (setq hidden (list window how)))))
+       ,@body)))
+
 (ert-deftest persp-overview-vterm-toggle-test ()
-  "Toggling goes to the active vterm, from anywhere, without creating one."
-  (let ((visited nil)
-        (created 0))
-    (cl-letf (((symbol-function 'switch-to-buffer)
-               (lambda (buffer &rest _) (setq visited buffer)))
-              ((symbol-function 'vterm)
-               (lambda (&optional _arg) (cl-incf created))))
-      (persp-overview-tests--with-vterms (list t2 t3)
-        (with-temp-buffer
-          (persp-overview-vterm-toggle)
-          (should (eq visited t2)))
-        (setq visited nil)
-        (with-current-buffer t3
-          (persp-overview-vterm-toggle)
-          (should (eq visited t2)))
-        (should (= created 0))))))
+  "From another buffer, toggling goes to the active vterm."
+  (persp-overview-tests--with-toggle-stubs
+    (persp-overview-tests--with-vterms (list t2 t3)
+      (with-temp-buffer
+        (persp-overview-vterm-toggle)
+        (should (eq visited t2))
+        (should (= created 0))
+        (should-not hidden)))))
 
 (ert-deftest persp-overview-vterm-toggle-creates-when-none-test ()
   "With no vterm in the perspective, toggling creates one."
-  (let ((visited nil)
-        (created 0))
-    (cl-letf (((symbol-function 'switch-to-buffer)
-               (lambda (buffer &rest _) (setq visited buffer)))
-              ((symbol-function 'vterm)
-               (lambda (&optional _arg) (cl-incf created))))
-      (persp-overview-tests--with-vterms nil
-        (with-temp-buffer
-          (persp-overview-vterm-toggle)
-          (should (= created 1))
-          (should-not visited))))))
+  (persp-overview-tests--with-toggle-stubs
+    (persp-overview-tests--with-vterms nil
+      (with-temp-buffer
+        (persp-overview-vterm-toggle)
+        (should (= created 1))
+        (should-not visited)
+        (should-not hidden)))))
+
+(ert-deftest persp-overview-vterm-toggle-hides-from-a-vterm-test ()
+  "From a vterm, toggling hides its window, as agent-shell does."
+  (persp-overview-tests--with-toggle-stubs
+    (persp-overview-tests--with-vterms (list t2 t3)
+      (with-current-buffer t3
+        (persp-overview-vterm-toggle)
+        (should (equal hidden (list (selected-window) 'bury)))
+        (should (= created 0))
+        (should-not visited)))))
 
 (ert-deftest persp-overview-vterm-toggle-with-prefix-creates-test ()
-  "A prefix argument starts a new vterm even when one exists."
-  (let ((visited nil)
-        (created 0))
-    (cl-letf (((symbol-function 'switch-to-buffer)
-               (lambda (buffer &rest _) (setq visited buffer)))
-              ((symbol-function 'vterm)
-               (lambda (&optional _arg) (cl-incf created))))
-      (persp-overview-tests--with-vterms (list t2 t3)
-        (with-temp-buffer
-          (persp-overview-vterm-toggle '(4))
-          (should (= created 1))
-          (should-not visited))
-        (with-current-buffer t2
-          (persp-overview-vterm-toggle '(4))
-          (should (= created 2)))))))
+  "A prefix argument starts a new vterm from anywhere, hiding nothing."
+  (persp-overview-tests--with-toggle-stubs
+    (persp-overview-tests--with-vterms (list t2 t3)
+      (with-temp-buffer
+        (persp-overview-vterm-toggle '(4))
+        (should (= created 1)))
+      (with-current-buffer t2
+        (persp-overview-vterm-toggle '(4))
+        (should (= created 2)))
+      (should-not visited)
+      (should-not hidden))))
 
 (ert-deftest persp-overview-vterm-toggle-is-prefix-aware-test ()
   "The command takes a raw prefix argument."
