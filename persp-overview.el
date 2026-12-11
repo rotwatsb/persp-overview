@@ -1,10 +1,10 @@
-;;; persp-overview.el --- Overview of a perspective's shell-like buffers. -*- lexical-binding: t; -*-
+;;; persp-overview.el --- Sectioned overview of a perspective's buffers. -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026 Stephen Bradley
 
 ;; Author: Stephen Bradley
 ;; Version: 0.1.0
-;; Package-Requires: ((emacs "29.1") (perspective "2.0"))
+;; Package-Requires: ((emacs "29.1") (magit-section "4.0") (perspective "2.0"))
 ;; Keywords: convenience, tools
 
 ;; This package is free software; you can redistribute it and/or modify
@@ -22,14 +22,14 @@
 
 ;;; Commentary:
 ;;
-;; `persp-overview' opens a table of the buffers in the current
-;; `perspective' that belong to a registered source (agent-shell
-;; sessions, vterm terminals, and so on), with a status and a short
-;; description for each.  From the table, visit, kill or create buffers.
+;; `persp-overview' opens a buffer for the current `perspective' with
+;; one collapsible section per kind of buffer (agent-shell sessions,
+;; vterm terminals, and so on), each listing its buffers with a status
+;; and a short description.  From there, visit, kill or create buffers.
 ;;
 ;; Sources live in their own files, so this file depends on nothing but
-;; `perspective'.  Load `persp-overview-agent-shell' and
-;; `persp-overview-vterm' to register theirs.
+;; `perspective' and `magit-section'.  Load `persp-overview-agent-shell'
+;; and `persp-overview-vterm' to register theirs.
 ;;
 ;; A source is an alist:
 ;;
@@ -39,17 +39,19 @@
 ;;    (:description . my-terminal-description)
 ;;    (:create . my-terminal-new))
 ;;
-;; :name is required.  :buffers is a function of no arguments returning
-;; candidate buffers (it need not know about perspectives).  :status and
-;; :description are functions of a buffer returning a string or nil.
-;; :create is an interactive command that makes a new buffer.
+;; :name titles the section.  :buffers is a function of no arguments
+;; returning candidate buffers (it need not know about perspectives).
+;; Both are required.  :status and :description are functions of a buffer
+;; returning a string or nil.  :create is an interactive command that
+;; makes a new buffer.
 
 ;;; Code:
 
 (require 'map)
+(require 'magit-section)
 (require 'perspective)
 (require 'seq)
-(require 'tabulated-list)
+(require 'subr-x)
 
 (defvar persp-overview--sources nil
   "Registered sources, in display order.  See `persp-overview-register-source'.")
@@ -72,12 +74,20 @@ Example:
               (:buffers . my-terminal-buffers)))"
   (unless (map-elt source :name)
     (error "Source is missing :name"))
+  (unless (map-elt source :buffers)
+    (error "Source %s is missing :buffers" (map-elt source :name)))
   (setq persp-overview--sources
         (append (seq-remove (lambda (registered)
                               (equal (map-elt registered :name)
                                      (map-elt source :name)))
                             persp-overview--sources)
                 (list source))))
+
+(defun persp-overview--source-named (name)
+  "Return the registered source called NAME."
+  (seq-find (lambda (source)
+              (equal (map-elt source :name) name))
+            persp-overview--sources))
 
 (defun persp-overview--persp-buffers (name)
   "Return the live buffers belonging to the perspective called NAME."
@@ -95,32 +105,68 @@ Example:
         (funcall function buffer))
       ""))
 
-(cl-defun persp-overview--entry (&key source buffer)
-  "Return the `tabulated-list-entries' item for BUFFER, owned by SOURCE.
+(defun persp-overview--groups ()
+  "Return the non-empty groups of the perspective this buffer shows.
 
-The id is (BUFFER . SOURCE-NAME), for example:
+There is one group per source, in registration order, for example:
 
-  (#<buffer *vterm-emacs.d*> . \"Terminal\")"
-  (list (cons buffer (map-elt source :name))
-        (vector (map-elt source :name)
-                (buffer-name buffer)
-                (persp-overview--field source :status buffer)
-                (persp-overview--field source :description buffer))))
-
-(defun persp-overview--entries ()
-  "Return `tabulated-list-entries' for the perspective this buffer shows.
-
-Rows are grouped by source, in registration order."
+  (((:source . ((:name . \"Terminal\") ...))
+    (:buffers . (#<buffer *vterm-emacs.d*>))))"
   (let ((members (persp-overview--persp-buffers persp-overview--persp-name)))
-    (seq-mapcat
+    (seq-keep
      (lambda (source)
-       (seq-map (lambda (buffer)
-                  (persp-overview--entry :source source :buffer buffer))
-                (seq-filter (lambda (buffer)
-                              (and (buffer-live-p buffer)
-                                   (memq buffer members)))
-                            (funcall (map-elt source :buffers)))))
+       (when-let* ((buffers (seq-filter
+                             (lambda (buffer)
+                               (and (buffer-live-p buffer)
+                                    (memq buffer members)))
+                             (funcall (map-elt source :buffers)))))
+         (list (cons :source source)
+               (cons :buffers buffers))))
      persp-overview--sources)))
+
+(cl-defun persp-overview--row (&key source buffer)
+  "Return the text of BUFFER's row, owned by SOURCE.
+
+Example:
+
+  \"*vterm-emacs.d*      Running     ~/lib/emacs.d/\""
+  (concat (truncate-string-to-width (buffer-name buffer) 48 nil ?\s "…")
+          "  "
+          (truncate-string-to-width
+           (persp-overview--field source :status buffer) 10 nil ?\s)
+          "  "
+          (persp-overview--field source :description buffer)))
+
+(defun persp-overview--insert-group (group)
+  "Insert the section for GROUP, an element of `persp-overview--groups'."
+  (let ((source (map-elt group :source))
+        (buffers (map-elt group :buffers)))
+    (magit-insert-section (persp-overview-kind (map-elt source :name))
+      (magit-insert-heading
+        (propertize (format "%s (%d)" (map-elt source :name) (length buffers))
+                    'font-lock-face 'magit-section-heading))
+      (dolist (buffer buffers)
+        (magit-insert-section (persp-overview-buffer buffer)
+          (insert (persp-overview--row :source source :buffer buffer) "\n")))
+      (insert "\n"))))
+
+(defun persp-overview--render ()
+  "Insert the sections of the overview at point."
+  (magit-insert-section (persp-overview-root)
+    (if-let* ((groups (persp-overview--groups)))
+        (mapc #'persp-overview--insert-group groups)
+      (insert "No buffers in this perspective.  Press c to create one.\n"))))
+
+(defun persp-overview--revert (&rest _)
+  "Redraw the overview, keeping point on the same section when it survives."
+  (let* ((inhibit-read-only t)
+         (section (and magit-root-section (magit-current-section)))
+         (position (and section (magit-section-get-relative-position section))))
+    (erase-buffer)
+    (persp-overview--render)
+    (if section
+        (magit-section-goto-successor section (car position) (cadr position))
+      (goto-char (point-min)))))
 
 (defun persp-overview--refresh-now ()
   "Revert every overview buffer currently shown in a window."
@@ -141,13 +187,22 @@ Sources call this when a buffer's status changes."
 
 (defun persp-overview--buffer-at-point ()
   "Return the buffer on the current line, or signal a `user-error'."
-  (or (car (tabulated-list-get-id))
+  (or (magit-section-value-if 'persp-overview-buffer)
       (user-error "No buffer on this line")))
 
+(defun persp-overview--kind-section ()
+  "Return the section for the kind that point is in, or nil."
+  (when-let* ((section (and magit-root-section (magit-current-section))))
+    (while (and section (not (eq (oref section type) 'persp-overview-kind)))
+      (setq section (oref section parent)))
+    section))
+
 (defun persp-overview-visit ()
-  "Visit the buffer on the current line in this window."
+  "Visit the buffer on the current line, or toggle the section at a heading."
   (interactive)
-  (pop-to-buffer-same-window (persp-overview--buffer-at-point)))
+  (if (magit-section-value-if 'persp-overview-buffer)
+      (pop-to-buffer-same-window (persp-overview--buffer-at-point))
+    (magit-section-toggle (magit-current-section))))
 
 (defun persp-overview-visit-other-window ()
   "Visit the buffer on the current line in another window."
@@ -160,19 +215,17 @@ Sources call this when a buffer's status changes."
   (kill-buffer (persp-overview--buffer-at-point))
   (revert-buffer nil t))
 
-(defun persp-overview--source-named (name)
-  "Return the registered source called NAME."
-  (seq-find (lambda (source)
-              (equal (map-elt source :name) name))
-            persp-overview--sources))
-
 (defun persp-overview-create ()
-  "Create a new buffer from a source, asking which when there are several."
+  "Create a buffer from the source at point, else ask which source to use."
   (interactive)
-  (let* ((names (seq-map (lambda (source) (map-elt source :name))
+  (let* ((at-point (when-let* ((section (persp-overview--kind-section)))
+                     (persp-overview--source-named (oref section value))))
+         (names (seq-map (lambda (source) (map-elt source :name))
                          (seq-filter (lambda (source) (map-elt source :create))
                                      persp-overview--sources)))
-         (name (cond ((null names)
+         (name (cond ((and at-point (map-elt at-point :create))
+                      (map-elt at-point :name))
+                     ((null names)
                       (user-error "No source can create buffers"))
                      ((null (cdr names))
                       (car names))
@@ -181,31 +234,76 @@ Sources call this when a buffer's status changes."
     (call-interactively (map-elt (persp-overview--source-named name) :create))
     (persp-overview-refresh)))
 
+(defun persp-overview--move-within-section (direction)
+  "Move to the next or previous buffer, DIRECTION being `next' or `prev'.
+
+Movement stops at the first and last buffer of the section.  From a
+heading, `next' moves to the section's first buffer."
+  (let* ((section (and magit-root-section (magit-current-section)))
+         (target (pcase (and section (oref section type))
+                   ('persp-overview-buffer
+                    (car (magit-section-siblings section direction)))
+                   ('persp-overview-kind
+                    (when (eq direction 'next)
+                      (magit-section-show section)
+                      (car (oref section children)))))))
+    (unless target
+      (user-error "No %s buffer in this section"
+                  (if (eq direction 'next) "next" "previous")))
+    (magit-section-goto target)))
+
+(defun persp-overview-next-buffer ()
+  "Move to the next buffer in this section."
+  (interactive)
+  (persp-overview--move-within-section 'next))
+
+(defun persp-overview-previous-buffer ()
+  "Move to the previous buffer in this section."
+  (interactive)
+  (persp-overview--move-within-section 'prev))
+
+(defun persp-overview-next-section ()
+  "Move to the heading of the next section."
+  (interactive)
+  (let ((kind (persp-overview--kind-section)))
+    (magit-section-goto
+     (or (if kind
+             (car (magit-section-siblings kind 'next))
+           (and magit-root-section (car (oref magit-root-section children))))
+         (user-error "No next section")))))
+
+(defun persp-overview-previous-section ()
+  "Move to the heading of the previous section."
+  (interactive)
+  (magit-section-goto
+   (or (when-let* ((kind (persp-overview--kind-section)))
+         (car (magit-section-siblings kind 'prev)))
+       (user-error "No previous section"))))
+
 (defvar-keymap persp-overview-mode-map
   :doc "Keymap for `persp-overview-mode'."
   "RET" #'persp-overview-visit
   "o" #'persp-overview-visit-other-window
   "k" #'persp-overview-kill
   "c" #'persp-overview-create
-  "n" #'next-line
-  "p" #'previous-line)
+  "g" #'revert-buffer
+  "q" #'quit-window
+  "n" #'persp-overview-next-buffer
+  "p" #'persp-overview-previous-buffer
+  "M-n" #'persp-overview-next-section
+  "M-p" #'persp-overview-previous-section)
 
-(define-derived-mode persp-overview-mode tabulated-list-mode "Persp-Overview"
-  "Major mode listing the buffers of one perspective.
+(define-derived-mode persp-overview-mode magit-section-mode "Persp-Overview"
+  "Major mode listing the buffers of one perspective, a section per kind.
 
 \\{persp-overview-mode-map}"
-  (setq tabulated-list-format [("Kind" 12 t)
-                               ("Buffer" 48 t)
-                               ("Status" 10 t)
-                               ("Description" 0 nil)])
-  (setq tabulated-list-entries #'persp-overview--entries)
-  (tabulated-list-init-header)
+  (setq-local revert-buffer-function #'persp-overview--revert)
   (add-hook 'persp-switch-hook #'persp-overview-refresh)
   (add-hook 'persp-activated-hook #'persp-overview-refresh))
 
 ;;;###autoload
 (defun persp-overview ()
-  "Show the buffers of the current perspective, grouped by kind.
+  "Show the buffers of the current perspective, a section per kind.
 
 The overview opens in the selected window.  New buffers it creates start
 in the directory of the buffer it was opened from."

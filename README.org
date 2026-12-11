@@ -1,15 +1,18 @@
 * persp-overview
 
-An overview buffer for the current [[https://github.com/nex3/perspective-el][perspective]]: one table listing its agent-shell sessions, vterm terminals, and anything else you register, with a status and short description for each.
+An overview buffer for the current [[https://github.com/nex3/perspective-el][perspective]]: one collapsible section per kind of buffer (agent-shell sessions, vterm terminals, and anything else you register), each listing its buffers with a status and short description. Built on =magit-section=.
 
-| Key   | Action                          |
-|-------+---------------------------------|
-| =RET= | Visit the buffer                |
-| =o=   | Visit in another window         |
-| =k=   | Kill the buffer                 |
-| =c=   | Create a buffer from a source   |
-| =g=   | Refresh                         |
-| =q=   | Quit                            |
+| Key        | Action                                                        |
+|------------+---------------------------------------------------------------|
+| =RET=      | Visit the buffer; on a heading, collapse or expand the section |
+| =o=        | Visit in another window                                       |
+| =n= / =p=  | Next / previous buffer, staying within the section            |
+| =M-n= / =M-p= | Next / previous section heading                            |
+| =TAB=      | Collapse or expand the section                                |
+| =k=        | Kill the buffer                                               |
+| =c=        | Create a buffer of the section at point (asks if not on one)  |
+| =g=        | Refresh                                                       |
+| =q=        | Quit                                                          |
 
 ** Setup
 
@@ -34,8 +37,8 @@ A source is an alist registered with =persp-overview-register-source=:
              (:create . my-terminal-new)))
 #+end_src
 
-- =:name= (required): the Kind column.
-- =:buffers=: function returning candidate buffers. It need not know about perspectives; the overview keeps only those in the current one.
+- =:name= (required): titles the section.
+- =:buffers= (required): function returning candidate buffers. It need not know about perspectives; the overview keeps only those in the current one.
 - =:status=, =:description=: functions of a buffer returning a string or nil.
 - =:create=: interactive command making a new buffer.
 

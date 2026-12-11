@@ -21,14 +21,16 @@
   "Return a source called NAME offering BUFFERS."
   `((:name . ,name)
     (:buffers . ,(lambda () buffers))
-    (:status . ,(lambda (buffer) (format "status of %s" (buffer-name buffer))))))
+    (:status . ,(lambda (_buffer) "ok"))))
 
 (ert-deftest persp-overview-register-source-replaces-same-name-test ()
   "Registering a source twice keeps one, in the latest form."
   (persp-overview-tests--with-sources nil
-    (persp-overview-register-source :source '((:name . "A") (:description . first)))
-    (persp-overview-register-source :source '((:name . "B")))
-    (persp-overview-register-source :source '((:name . "A") (:description . second)))
+    (persp-overview-register-source
+     :source '((:name . "A") (:buffers . ignore) (:description . first)))
+    (persp-overview-register-source :source '((:name . "B") (:buffers . ignore)))
+    (persp-overview-register-source
+     :source '((:name . "A") (:buffers . ignore) (:description . second)))
     (should (equal (mapcar (lambda (source) (map-elt source :name))
                            persp-overview--sources)
                    '("B" "A")))
@@ -38,28 +40,49 @@
 (ert-deftest persp-overview-register-source-requires-name-test ()
   "A source without :name is rejected."
   (persp-overview-tests--with-sources nil
-    (should-error (persp-overview-register-source :source '((:buffers . ignore))))))
+    (should-error (persp-overview-register-source :source '((:buffers . ignore))))
+    (should-error (persp-overview-register-source :source '((:name . "A"))))))
 
-(ert-deftest persp-overview--entries-scopes-to-perspective-test ()
-  "Only buffers in the perspective are listed, grouped by source."
+(defmacro persp-overview-tests--with-overview (members &rest body)
+  "Run BODY in a rendered overview whose perspective holds MEMBERS."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'persp-overview--persp-buffers)
+              (lambda (_name) ,members)))
+     (with-temp-buffer
+       (persp-overview-mode)
+       (revert-buffer nil t)
+       ,@body)))
+
+(defun persp-overview-tests--goto (text)
+  "Move point to the first line containing TEXT."
+  (goto-char (point-min))
+  (search-forward text)
+  (beginning-of-line))
+
+(defun persp-overview-tests--line ()
+  "Return the current line, without properties."
+  (buffer-substring-no-properties (line-beginning-position) (line-end-position)))
+
+(ert-deftest persp-overview--groups-scopes-to-perspective-test ()
+  "Only buffers in the perspective are listed, one group per source."
   (let ((in-a (generate-new-buffer "in-a"))
         (in-b (generate-new-buffer "in-b"))
         (elsewhere (generate-new-buffer "elsewhere")))
     (unwind-protect
         (persp-overview-tests--with-sources
             (list (persp-overview-tests--source "A" (list in-a elsewhere))
-                  (persp-overview-tests--source "B" (list in-b)))
+                  (persp-overview-tests--source "B" (list in-b))
+                  (persp-overview-tests--source "Empty" (list elsewhere)))
           (cl-letf (((symbol-function 'persp-overview--persp-buffers)
                      (lambda (_name) (list in-a in-b))))
-            (with-temp-buffer
-              (let ((entries (persp-overview--entries)))
-                (should (equal (mapcar #'car entries)
-                               (list (cons in-a "A") (cons in-b "B"))))
-                (should (equal (cadr (car entries))
-                               ["A" "in-a" "status of in-a" ""]))))))
+            (should (equal (mapcar (lambda (group)
+                                     (cons (map-nested-elt group '(:source :name))
+                                           (map-elt group :buffers)))
+                                   (persp-overview--groups))
+                           (list (list "A" in-a) (list "B" in-b))))))
       (mapc #'kill-buffer (list in-a in-b elsewhere)))))
 
-(ert-deftest persp-overview--entries-skips-killed-buffers-test ()
+(ert-deftest persp-overview--groups-skips-killed-buffers-test ()
   "A source returning a killed buffer does not break the listing."
   (let ((dead (generate-new-buffer "dead")))
     (kill-buffer dead)
@@ -67,35 +90,157 @@
         (list (persp-overview-tests--source "A" (list dead)))
       (cl-letf (((symbol-function 'persp-overview--persp-buffers)
                  (lambda (_name) (list dead))))
-        (with-temp-buffer
-          (should-not (persp-overview--entries)))))))
+        (should-not (persp-overview--groups))))))
 
-(ert-deftest persp-overview--entries-unknown-perspective-test ()
+(ert-deftest persp-overview--groups-unknown-perspective-test ()
   "A perspective that no longer exists lists nothing."
   (let ((buffer (generate-new-buffer "orphan")))
     (unwind-protect
         (persp-overview-tests--with-sources
             (list (persp-overview-tests--source "A" (list buffer)))
           (cl-letf (((symbol-function 'persp-overview--persp-buffers) #'ignore))
-            (with-temp-buffer
-              (should-not (persp-overview--entries)))))
+            (should-not (persp-overview--groups))))
       (kill-buffer buffer))))
+
+(ert-deftest persp-overview--render-sections-test ()
+  "Each kind gets a heading with its count, followed by its rows."
+  (let ((a1 (generate-new-buffer "a1"))
+        (a2 (generate-new-buffer "a2"))
+        (b1 (generate-new-buffer "b1")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (persp-overview-tests--source "A" (list a1 a2))
+                  (persp-overview-tests--source "B" (list b1)))
+          (persp-overview-tests--with-overview (list a1 a2 b1)
+            (should (equal (split-string (buffer-substring-no-properties
+                                          (point-min) (point-max))
+                                         "\n" t "[ ]+$")
+                           (list "A (2)"
+                                 (format "%-48s  ok" "a1")
+                                 (format "%-48s  ok" "a2")
+                                 "B (1)"
+                                 (format "%-48s  ok" "b1"))))))
+      (mapc #'kill-buffer (list a1 a2 b1)))))
+
+(ert-deftest persp-overview--render-empty-test ()
+  "With nothing to list, the overview says how to create something."
+  (persp-overview-tests--with-sources nil
+    (persp-overview-tests--with-overview nil
+      (should (string-match-p "No buffers" (buffer-string))))))
+
+(ert-deftest persp-overview-next-and-previous-buffer-stay-in-section-test ()
+  "n and p move between rows and stop at the edges of a section."
+  (let ((a1 (generate-new-buffer "a1"))
+        (a2 (generate-new-buffer "a2"))
+        (b1 (generate-new-buffer "b1")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (persp-overview-tests--source "A" (list a1 a2))
+                  (persp-overview-tests--source "B" (list b1)))
+          (persp-overview-tests--with-overview (list a1 a2 b1)
+            (persp-overview-tests--goto "A (2)")
+            (persp-overview-next-buffer)
+            (should (string-prefix-p "a1" (persp-overview-tests--line)))
+            (persp-overview-next-buffer)
+            (should (string-prefix-p "a2" (persp-overview-tests--line)))
+            (should-error (persp-overview-next-buffer) :type 'user-error)
+            (should (string-prefix-p "a2" (persp-overview-tests--line)))
+            (persp-overview-previous-buffer)
+            (should (string-prefix-p "a1" (persp-overview-tests--line)))
+            (should-error (persp-overview-previous-buffer) :type 'user-error)))
+      (mapc #'kill-buffer (list a1 a2 b1)))))
+
+(ert-deftest persp-overview-next-and-previous-section-test ()
+  "M-n and M-p move between section headings, from anywhere in a section."
+  (let ((a1 (generate-new-buffer "a1"))
+        (b1 (generate-new-buffer "b1"))
+        (c1 (generate-new-buffer "c1")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (persp-overview-tests--source "A" (list a1))
+                  (persp-overview-tests--source "B" (list b1))
+                  (persp-overview-tests--source "C" (list c1)))
+          (persp-overview-tests--with-overview (list a1 b1 c1)
+            (persp-overview-tests--goto "a1")
+            (persp-overview-next-section)
+            (should (equal (persp-overview-tests--line) "B (1)"))
+            (persp-overview-next-section)
+            (should (equal (persp-overview-tests--line) "C (1)"))
+            (should-error (persp-overview-next-section) :type 'user-error)
+            (persp-overview-tests--goto "c1")
+            (persp-overview-previous-section)
+            (should (equal (persp-overview-tests--line) "B (1)"))
+            (persp-overview-previous-section)
+            (should (equal (persp-overview-tests--line) "A (1)"))
+            (should-error (persp-overview-previous-section) :type 'user-error)))
+      (mapc #'kill-buffer (list a1 b1 c1)))))
+
+(ert-deftest persp-overview-revert-keeps-point-and-collapsed-sections-test ()
+  "Refreshing leaves point on the same buffer and sections collapsed."
+  (let ((a1 (generate-new-buffer "a1"))
+        (a2 (generate-new-buffer "a2"))
+        (b1 (generate-new-buffer "b1")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (persp-overview-tests--source "A" (list a1 a2))
+                  (persp-overview-tests--source "B" (list b1)))
+          (persp-overview-tests--with-overview (list a1 a2 b1)
+            (persp-overview-tests--goto "B (1)")
+            (magit-section-hide (magit-current-section))
+            (persp-overview-tests--goto "a2")
+            (revert-buffer nil t)
+            (should (string-prefix-p "a2" (persp-overview-tests--line)))
+            (persp-overview-tests--goto "B (1)")
+            (should (oref (magit-current-section) hidden))))
+      (mapc #'kill-buffer (list a1 a2 b1)))))
+
+(ert-deftest persp-overview-visit-other-window-needs-a-buffer-test ()
+  "Visiting from a heading is an error rather than visiting nothing."
+  (let ((a1 (generate-new-buffer "a1")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (persp-overview-tests--source "A" (list a1)))
+          (persp-overview-tests--with-overview (list a1)
+            (persp-overview-tests--goto "A (1)")
+            (should-error (persp-overview-visit-other-window) :type 'user-error)))
+      (kill-buffer a1))))
 
 (ert-deftest persp-overview-create-uses-only-creating-source-test ()
   "With one creating source, `persp-overview-create' does not prompt."
   (let ((created nil))
     (persp-overview-tests--with-sources
-        (list '((:name . "Read only"))
+        (list '((:name . "Read only") (:buffers . ignore))
               `((:name . "Maker")
+                (:buffers . ignore)
                 (:create . ,(lambda () (interactive) (setq created t)))))
       (cl-letf (((symbol-function 'completing-read)
                  (lambda (&rest _) (error "Should not prompt"))))
         (persp-overview-create))
       (should created))))
 
+(ert-deftest persp-overview-create-uses-source-at-point-test ()
+  "On a section, `persp-overview-create' makes a buffer of that kind."
+  (let ((created nil)
+        (a1 (generate-new-buffer "a1")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list `((:name . "A")
+                    (:buffers . ,(lambda () (list a1)))
+                    (:create . ,(lambda () (interactive) (push "A" created))))
+                  `((:name . "B")
+                    (:buffers . ignore)
+                    (:create . ,(lambda () (interactive) (push "B" created)))))
+          (persp-overview-tests--with-overview (list a1)
+            (persp-overview-tests--goto "a1")
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (&rest _) (error "Should not prompt"))))
+              (persp-overview-create))
+            (should (equal created '("A")))))
+      (kill-buffer a1))))
+
 (ert-deftest persp-overview-create-without-creating-source-test ()
   "With no creating source, `persp-overview-create' says so."
-  (persp-overview-tests--with-sources (list '((:name . "Read only")))
+  (persp-overview-tests--with-sources (list '((:name . "Read only") (:buffers . ignore)))
     (should-error (persp-overview-create) :type 'user-error)))
 
 (ert-deftest persp-overview-vterm--status-test ()
