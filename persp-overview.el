@@ -52,6 +52,14 @@
 ;; that makes it so.  :peers is an optional function of a buffer returning
 ;; the buffers `persp-overview-cycle-next' steps through from it; it
 ;; defaults to the source's buffers in the current perspective.
+;;
+;; A kind can also list things that are not buffers yet, such as a session
+;; that is running elsewhere and has nothing attached in Emacs.
+;; :placeholders is a function of a perspective name returning alists with
+;; :name and optionally :description.  :open-placeholder and
+;; :kill-placeholder are functions of such an alist that open or kill it.
+;; :detach is an optional function of a buffer that detaches it from what
+;; keeps it alive, without ending that.
 
 ;;; Code:
 
@@ -141,17 +149,22 @@ Example:
 There is one group per source, in registration order, for example:
 
   (((:source . ((:name . \"Terminal\") ...))
-    (:buffers . (#<buffer *vterm-emacs.d*>))))"
+    (:buffers . (#<buffer *vterm-emacs.d*>))
+    (:placeholders . nil)))"
   (let ((members (persp-overview--persp-buffers persp-overview--persp-name)))
     (seq-keep
      (lambda (source)
-       (when-let* ((buffers (seq-filter
-                             (lambda (buffer)
-                               (and (buffer-live-p buffer)
-                                    (memq buffer members)))
-                             (funcall (map-elt source :buffers)))))
-         (list (cons :source source)
-               (cons :buffers buffers))))
+       (let ((buffers (seq-filter
+                       (lambda (buffer)
+                         (and (buffer-live-p buffer)
+                              (memq buffer members)))
+                       (funcall (map-elt source :buffers))))
+             (placeholders (when-let* ((function (map-elt source :placeholders)))
+                             (funcall function persp-overview--persp-name))))
+         (when (or buffers placeholders)
+           (list (cons :source source)
+                 (cons :buffers buffers)
+                 (cons :placeholders placeholders)))))
      persp-overview--sources)))
 
 (cl-defun persp-overview--description (&key source buffer)
@@ -183,17 +196,44 @@ example:
           "  "
           (persp-overview--description :source source :buffer buffer)))
 
+(defun persp-overview--placeholder-row (placeholder)
+  "Return the text of PLACEHOLDER's row, for example:
+
+  \"  work                                             Detached    On the server\""
+  (concat "  "
+          (truncate-string-to-width (map-elt placeholder :name) 48 nil ?\s "…")
+          "  "
+          (truncate-string-to-width (propertize "Detached" 'face 'shadow)
+                                    10 nil ?\s)
+          "  "
+          (or (map-elt placeholder :description) "")))
+
+(defun persp-overview--heading (source buffers placeholders)
+  "Return the heading of SOURCE's section, counting BUFFERS and PLACEHOLDERS.
+
+Example:
+
+  \"Rex (2, 1 detached)\""
+  (propertize (if placeholders
+                  (format "%s (%d, %d detached)" (map-elt source :name)
+                          (length buffers) (length placeholders))
+                (format "%s (%d)" (map-elt source :name) (length buffers)))
+              'font-lock-face 'magit-section-heading))
+
 (defun persp-overview--insert-group (group)
   "Insert the section for GROUP, an element of `persp-overview--groups'."
   (let ((source (map-elt group :source))
-        (buffers (map-elt group :buffers)))
+        (buffers (map-elt group :buffers))
+        (placeholders (map-elt group :placeholders)))
     (magit-insert-section (persp-overview-kind (map-elt source :name))
       (magit-insert-heading
-        (propertize (format "%s (%d)" (map-elt source :name) (length buffers))
-                    'font-lock-face 'magit-section-heading))
+        (persp-overview--heading source buffers placeholders))
       (dolist (buffer buffers)
         (magit-insert-section (persp-overview-buffer buffer)
           (insert (persp-overview--row :source source :buffer buffer) "\n")))
+      (dolist (placeholder placeholders)
+        (magit-insert-section (persp-overview-placeholder placeholder)
+          (insert (persp-overview--placeholder-row placeholder) "\n")))
       (insert "\n"))))
 
 (defun persp-overview--render ()
@@ -234,7 +274,13 @@ Sources call this when a buffer's status changes."
 (defun persp-overview--buffer-at-point ()
   "Return the buffer on the current line, or signal a `user-error'."
   (or (magit-section-value-if 'persp-overview-buffer)
-      (user-error "No buffer on this line")))
+      (if (magit-section-value-if 'persp-overview-placeholder)
+          (user-error "Nothing is attached here; RET opens it, k kills it")
+        (user-error "No buffer on this line"))))
+
+(defun persp-overview--placeholder-at-point ()
+  "Return the placeholder on the current line, or nil."
+  (magit-section-value-if 'persp-overview-placeholder))
 
 (defun persp-overview--kind-section ()
   "Return the section for the kind that point is in, or nil."
@@ -249,11 +295,20 @@ Sources call this when a buffer's status changes."
     (persp-overview--source-named (oref section value))))
 
 (defun persp-overview-visit ()
-  "Visit the buffer on the current line, or toggle the section at a heading."
+  "Visit the buffer on the current line, or toggle the section at a heading.
+
+On a placeholder, open it as its source says, for example by attaching a
+session."
   (interactive)
-  (if (magit-section-value-if 'persp-overview-buffer)
-      (pop-to-buffer-same-window (persp-overview--buffer-at-point))
-    (magit-section-toggle (magit-current-section))))
+  (cond ((magit-section-value-if 'persp-overview-buffer)
+         (pop-to-buffer-same-window (persp-overview--buffer-at-point)))
+        ((persp-overview--placeholder-at-point)
+         (if-let* ((open (map-elt (persp-overview--source-at-point)
+                                  :open-placeholder)))
+             (funcall open (persp-overview--placeholder-at-point))
+           (user-error "This cannot be opened")))
+        (t
+         (magit-section-toggle (magit-current-section)))))
 
 (defun persp-overview-visit-other-window ()
   "Visit the buffer on the current line in another window."
@@ -275,23 +330,51 @@ Example:
                 ""
               (format " (%s)" status)))))
 
+(defun persp-overview--kill-placeholder (source placeholder)
+  "Kill PLACEHOLDER, owned by SOURCE, after asking."
+  (let ((kill (or (map-elt source :kill-placeholder)
+                  (user-error "This cannot be killed")))
+        (name (map-elt placeholder :name)))
+    (when (y-or-n-p (format "Kill %s %s (Detached)? " (map-elt source :name) name))
+      (funcall kill placeholder)
+      (message "Killed %s" name)
+      (revert-buffer nil t))))
+
 (defun persp-overview-kill ()
   "Kill the buffer on the current line, after asking.
 
 Killing an agent-shell ends its session, and killing a terminal ends its
 process.  The confirmation here replaces Emacs's own question about a
-running process, so there is only one."
+running process, so there is only one.  On a placeholder, such as a
+detached session, kill the thing itself."
+  (interactive)
+  (if-let* ((placeholder (persp-overview--placeholder-at-point)))
+      (persp-overview--kill-placeholder (persp-overview--source-at-point)
+                                        placeholder)
+    (let* ((buffer (persp-overview--buffer-at-point))
+           (name (buffer-name buffer)))
+      (when (y-or-n-p (persp-overview--kill-prompt
+                       (persp-overview--source-at-point) buffer))
+        (when-let* ((process (get-buffer-process buffer)))
+          (set-process-query-on-exit-flag process nil))
+        (if (kill-buffer buffer)
+            (message "Killed %s" name)
+          (message "%s was not killed" name))
+        (revert-buffer nil t)))))
+
+(defun persp-overview-detach ()
+  "Detach the buffer on the current line from what keeps it alive.
+
+This drops the buffer but leaves whatever it showed running, such as a
+Rex session, which then appears as a placeholder to attach again."
   (interactive)
   (let* ((buffer (persp-overview--buffer-at-point))
-         (name (buffer-name buffer)))
-    (when (y-or-n-p (persp-overview--kill-prompt
-                     (persp-overview--source-at-point) buffer))
-      (when-let* ((process (get-buffer-process buffer)))
-        (set-process-query-on-exit-flag process nil))
-      (if (kill-buffer buffer)
-          (message "Killed %s" name)
-        (message "%s was not killed" name))
-      (revert-buffer nil t))))
+         (name (buffer-name buffer))
+         (detach (or (map-elt (persp-overview--source-at-point) :detach)
+                     (user-error "This kind of buffer cannot be detached"))))
+    (funcall detach buffer)
+    (message "Detached %s" name)
+    (persp-overview-refresh)))
 
 (defun persp-overview-create ()
   "Create a buffer from the source at point, else ask which source to use."
@@ -370,7 +453,7 @@ Movement stops at the first and last buffer of the section.  From a
 heading, `next' moves to the section's first buffer."
   (let* ((section (and magit-root-section (magit-current-section)))
          (target (pcase (and section (oref section type))
-                   ('persp-overview-buffer
+                   ((or 'persp-overview-buffer 'persp-overview-placeholder)
                     (car (magit-section-siblings section direction)))
                    ('persp-overview-kind
                     (when (eq direction 'next)
@@ -507,7 +590,8 @@ Peers are the kind's buffers in the current perspective, in name order."
   "o" #'persp-overview-return
   "C-o" #'persp-overview-visit-other-window
   "k" #'persp-overview-kill
-  "r" #'persp-overview-rename
+  "R" #'persp-overview-rename
+  "d" #'persp-overview-detach
   "e" #'persp-overview-edit-description
   "c" #'persp-overview-create
   "m" #'persp-overview-set-active

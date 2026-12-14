@@ -1,20 +1,21 @@
 * persp-overview
 
-An overview buffer for the current [[https://github.com/nex3/perspective-el][perspective]]: one collapsible section per kind of buffer (agent-shell sessions, vterm terminals, and anything else you register), each listing its buffers with a status and short description. Built on =magit-section=.
+An overview buffer for the current [[https://github.com/nex3/perspective-el][perspective]]: one collapsible section per kind of buffer (agent-shell sessions, vterm terminals, Rex terminals, and anything else you register), each listing its buffers with a status and short description. Built on =magit-section=.
 
 | Key        | Action                                                        |
 |------------+---------------------------------------------------------------|
 | =RET=      | Visit the buffer; on a heading, collapse or expand the section |
 | =o=        | Return to the buffer you opened the overview from             |
 | =C-o=      | Visit the buffer in another window                            |
-| =a= / =v=  | Jump to the Agent / Terminal section                          |
+| =a= / =v= / =r= | Jump to the Agent / Terminal / Rex section              |
 | =n= / =p=  | Next / previous buffer, staying within the section            |
 | =M-n= / =M-p= | Next / previous section heading                            |
 | =TAB=      | Collapse or expand the section                                |
 | =m=        | Make the buffer the active one for its kind (marked =▶=)      |
-| =r=        | Rename the buffer                                             |
+| =R=        | Rename the buffer                                             |
 | =e=        | Edit the description (empty restores the source's own)        |
 | =k=        | Kill the buffer, after confirming                             |
+| =d=        | Detach: drop the buffer, leaving a Rex session running        |
 | =c=        | Create a buffer of the section at point (asks if not on one)  |
 | =g=        | Refresh                                                       |
 | =q=        | Quit                                                          |
@@ -24,6 +25,7 @@ An overview buffer for the current [[https://github.com/nex3/perspective-el][per
 #+begin_src emacs-lisp
   (require 'persp-overview)
   (require 'persp-overview-vterm)
+  (require 'persp-overview-rexel)
   (with-eval-after-load 'agent-shell
     (require 'persp-overview-agent-shell))
   (global-set-key (kbd "C-x C-o") #'persp-overview)
@@ -53,6 +55,30 @@ A source is an alist registered with =persp-overview-register-source=:
 - =:key=: single-character string that jumps to the source's section, for example ="v"=. It lands on the section's first buffer, or on its heading when collapsed. Registration signals an error if the key is already taken.
 
 Call =persp-overview-refresh= when a buffer's status changes. It coalesces bursts of calls and only touches overviews that are visible.
+
+** Rex terminals
+
+=persp-overview-rexel= lists the terminals of [[https://github.com/dakra/rexel][rexel]], the Rex multiplexer client for Emacs. It needs Ghostel and rexel installed, but loading it loads neither, so the overview can list sessions before anything is attached.
+
+- One Rex session belongs to each perspective, labelled with the perspective's name. Set =rexel-default-session-function= to =persp-overview-rexel-session-label= so =M-x rexel= uses it too.
+- A session that is running on the Rex server with nothing attached in Emacs, as after a restart, is listed as a /Detached/ row. =RET= attaches it, and =k= ends it and its programs.
+- =d= on a terminal detaches its whole session: the buffers go and the programs keep running. =k= closes the one terminal and ends its program.
+- Sessions are found with the =rex= command, which is looked for on =exec-path= and then inside Rex.app. Asking never starts a server.
+
+#+begin_src emacs-lisp
+  (global-set-key (kbd "C-x C-r") #'persp-overview-rexel-toggle)
+#+end_src
+
+- =persp-overview-rexel-toggle= goes to the active Rex terminal, creating the perspective's session if there is none. From a Rex terminal it hides the window. With a prefix argument it opens a new terminal and asks for a command to run; an empty answer opens a plain shell.
+- A command runs through =rex run= with the shell's interactive startup files, and a shell stays open once it ends. The overview shows the command as the terminal's description.
+
+** Detached rows and the source hooks
+
+A kind can also list things that are not buffers yet:
+
+- =:placeholders=: function of a perspective name returning alists with =:name= and optionally =:description=.
+- =:open-placeholder=, =:kill-placeholder=: functions of such an alist, used by =RET= and =k=.
+- =:detach=: function of a buffer, used by =d=.
 
 ** The active buffer
 

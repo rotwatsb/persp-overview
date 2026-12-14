@@ -1,7 +1,7 @@
 EMACS ?= emacs
 STRAIGHT_BUILD ?= $(HOME)/lib/emacs.d/straight/build
 LOAD_PATH = -L . $(foreach dir,$(wildcard $(STRAIGHT_BUILD)/*),-L $(dir))
-FILES = persp-overview.el persp-overview-agent-shell.el persp-overview-vterm.el
+FILES = persp-overview.el persp-overview-agent-shell.el persp-overview-vterm.el persp-overview-rexel.el
 
 .PHONY: test compile checkdoc clean
 

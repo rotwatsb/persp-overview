@@ -5,6 +5,7 @@
 (require 'map)
 (require 'persp-overview)
 (require 'persp-overview-agent-shell)
+(require 'persp-overview-rexel)
 (require 'persp-overview-vterm)
 
 ;;; Code:
@@ -829,6 +830,455 @@ BODY can read the buffer switched to from `switched'."
       (when (buffer-live-p a1)
         (with-current-buffer a1 (kill-local-variable 'kill-buffer-query-functions))
         (kill-buffer a1)))))
+
+;;; Placeholders and detaching
+
+(defun persp-overview-tests--placeholder-source (&rest extra)
+  "Return a source with a buffer and a placeholder, plus EXTRA fields."
+  (append '((:name . "K")
+            (:buffers . ignore)
+            (:placeholders . (lambda (_name)
+                               (list '((:id . "p1") (:name . "work")
+                                       (:description . "On the server"))))))
+          extra))
+
+(ert-deftest persp-overview--placeholders-render-test ()
+  "A kind with only placeholders still gets a section, counting them apart."
+  (persp-overview-tests--with-sources (list (persp-overview-tests--placeholder-source))
+    (persp-overview-tests--with-overview nil
+      (should (equal (split-string (buffer-substring-no-properties (point-min) (point-max))
+                                   "\n" t "[ ]+$")
+                     (list "K (0, 1 detached)"
+                           (concat "  " (format "%-48s  %-10s  " "work" "Detached")
+                                   "On the server")))))))
+
+(ert-deftest persp-overview--placeholders-get-the-perspective-name-test ()
+  "The source is asked for the perspective the overview shows."
+  (let ((asked nil))
+    (persp-overview-tests--with-sources
+        (list `((:name . "K") (:buffers . ignore)
+                (:placeholders . ,(lambda (name) (setq asked name) nil))))
+      (cl-letf (((symbol-function 'persp-overview--persp-buffers) (lambda (_) nil)))
+        (with-temp-buffer
+          (persp-overview-mode)
+          (setq persp-overview--persp-name "work")
+          (revert-buffer nil t)
+          (should (equal asked "work")))))))
+
+(ert-deftest persp-overview-visit-opens-a-placeholder-test ()
+  "RET on a placeholder calls the source with it."
+  (let ((opened nil))
+    (persp-overview-tests--with-sources
+        (list (persp-overview-tests--placeholder-source
+               `(:open-placeholder . ,(lambda (item) (setq opened item)))))
+      (persp-overview-tests--with-overview nil
+        (persp-overview-tests--goto "work")
+        (persp-overview-visit)
+        (should (equal (map-elt opened :id) "p1"))))))
+
+(ert-deftest persp-overview-visit-a-placeholder-that-cannot-open-test ()
+  "A placeholder without an opener says so."
+  (persp-overview-tests--with-sources (list (persp-overview-tests--placeholder-source))
+    (persp-overview-tests--with-overview nil
+      (persp-overview-tests--goto "work")
+      (should-error (persp-overview-visit) :type 'user-error))))
+
+(ert-deftest persp-overview-kill-a-placeholder-test ()
+  "Killing a placeholder asks, then calls the source; declining does nothing."
+  (let ((killed nil) (question nil) (answer nil))
+    (persp-overview-tests--with-sources
+        (list (persp-overview-tests--placeholder-source
+               `(:kill-placeholder . ,(lambda (item) (push (map-elt item :id) killed)))))
+      (persp-overview-tests--with-overview nil
+        (persp-overview-tests--goto "work")
+        (cl-letf (((symbol-function 'y-or-n-p)
+                   (lambda (prompt) (setq question prompt) answer)))
+          (setq answer nil)
+          (persp-overview-kill)
+          (should-not killed)
+          (should (equal question "Kill K work (Detached)? "))
+          (setq answer t)
+          (persp-overview-kill)
+          (should (equal killed '("p1"))))))))
+
+(ert-deftest persp-overview-kill-a-placeholder-that-cannot-be-killed-test ()
+  "A placeholder without a killer is an error, before asking anything."
+  (persp-overview-tests--with-sources (list (persp-overview-tests--placeholder-source))
+    (persp-overview-tests--with-overview nil
+      (persp-overview-tests--goto "work")
+      (cl-letf (((symbol-function 'y-or-n-p)
+                 (lambda (_) (error "Should not ask"))))
+        (should-error (persp-overview-kill) :type 'user-error)))))
+
+(ert-deftest persp-overview-buffer-commands-refuse-placeholders-test ()
+  "Commands that need a buffer say what a placeholder is instead."
+  (persp-overview-tests--with-sources (list (persp-overview-tests--placeholder-source))
+    (persp-overview-tests--with-overview nil
+      (persp-overview-tests--goto "work")
+      (dolist (command '(persp-overview-rename persp-overview-edit-description
+                         persp-overview-set-active persp-overview-detach
+                         persp-overview-visit-other-window))
+        (let ((err (should-error (funcall command) :type 'user-error)))
+          (should (string-match-p "Nothing is attached" (cadr err))))))))
+
+(ert-deftest persp-overview-detach-test ()
+  "Detaching calls the source with the buffer and leaves the buffer to it."
+  (let ((a1 (generate-new-buffer "a1"))
+        (detached nil))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (append (persp-overview-tests--source "A" (list a1))
+                          `((:detach . ,(lambda (buffer) (push buffer detached))))))
+          (persp-overview-tests--with-overview (list a1)
+            (persp-overview-tests--goto "a1")
+            (persp-overview-detach)
+            (should (equal detached (list a1)))
+            (should (buffer-live-p a1))))
+      (kill-buffer a1))))
+
+(ert-deftest persp-overview-detach-without-source-support-test ()
+  "A kind that cannot be detached says so."
+  (let ((a1 (generate-new-buffer "a1")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (persp-overview-tests--source "A" (list a1)))
+          (persp-overview-tests--with-overview (list a1)
+            (persp-overview-tests--goto "a1")
+            (should-error (persp-overview-detach) :type 'user-error)))
+      (kill-buffer a1))))
+
+(ert-deftest persp-overview-placeholders-take-part-in-movement-test ()
+  "n and p move between buffers and placeholders of a section."
+  (let ((a1 (generate-new-buffer "a1")))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list `((:name . "K")
+                    (:buffers . ,(lambda () (list a1)))
+                    (:placeholders . ,(lambda (_) (list '((:id . "p1") (:name . "work")))))))
+          (persp-overview-tests--with-overview (list a1)
+            (persp-overview-tests--goto "K (1, 1 detached)")
+            (persp-overview-next-buffer)
+            (should (string-prefix-p "  a1" (persp-overview-tests--line)))
+            (persp-overview-next-buffer)
+            (should (string-prefix-p "  work" (persp-overview-tests--line)))
+            (should-error (persp-overview-next-buffer) :type 'user-error)
+            (persp-overview-previous-buffer)
+            (should (string-prefix-p "  a1" (persp-overview-tests--line)))))
+      (kill-buffer a1))))
+
+(ert-deftest persp-overview-keys-for-rename-and-detach-test ()
+  "Rename is on R and detach on d, leaving r for a source's jump key."
+  (should (eq (keymap-lookup persp-overview-mode-map "R") 'persp-overview-rename))
+  (should (eq (keymap-lookup persp-overview-mode-map "d") 'persp-overview-detach))
+  (persp-overview-tests--with-sources
+      (list '((:name . "X") (:buffers . ignore) (:key . "r")))
+    (should (eq (keymap-lookup persp-overview-mode-map "r") 'persp-overview-jump)))
+  (persp-overview-tests--with-sources nil
+    (should-error (persp-overview-register-source
+                   :source '((:name . "X") (:buffers . ignore) (:key . "d"))))))
+
+;;; Rex source
+
+(ert-deftest persp-overview-rexel--parse-sessions-test ()
+  "Sessions come out of `rex ls --json'."
+  (should (equal (persp-overview-rexel--parse-sessions
+                  "{\"sessions\": [{\"session_id\": \"session:1\", \"label\": \"work\"}]}")
+                 '(((session_id . "session:1") (label . "work")))))
+  (should-not (persp-overview-rexel--parse-sessions "{\"sessions\": []}"))
+  (should-not (persp-overview-rexel--parse-sessions "not json"))
+  (should-not (persp-overview-rexel--parse-sessions nil)))
+
+(ert-deftest persp-overview-rexel--placeholders-test ()
+  "Only the perspective's own session, with nothing attached, is a placeholder."
+  (cl-letf (((symbol-function 'persp-overview-rexel--sessions)
+             (lambda () '(((session_id . "s1") (label . "work"))
+                          ((session_id . "s2") (label . "other"))
+                          ((session_id . "s3") (label . "work")))))
+            ((symbol-function 'persp-overview-rexel--attached-sessions)
+             (lambda () '("s3"))))
+    (should (equal (mapcar (lambda (p) (map-elt p :id))
+                           (persp-overview-rexel--placeholders "work"))
+                   '("s1")))
+    (should-not (persp-overview-rexel--placeholders "nothing"))))
+
+(ert-deftest persp-overview-rexel--sessions-are-cached-briefly-test ()
+  "The server is asked once for a burst of redraws, and again once forgotten."
+  (let ((asked 0)
+        (persp-overview-rexel--sessions-cache nil))
+    (cl-letf (((symbol-function 'persp-overview-rexel--list-sessions)
+               (lambda () (cl-incf asked) '(((label . "work"))))))
+      (persp-overview-rexel--sessions)
+      (persp-overview-rexel--sessions)
+      (should (= asked 1))
+      (persp-overview-rexel--forget-sessions)
+      (persp-overview-rexel--sessions)
+      (should (= asked 2))
+      (setq persp-overview-rexel--sessions-cache
+            (cons (time-subtract (current-time) 5) '(old)))
+      (should (equal (persp-overview-rexel--sessions) '(((label . "work")))))
+      (should (= asked 3)))))
+
+(ert-deftest persp-overview-rexel--call-without-rex-test ()
+  "Without a `rex' command nothing is run and nothing is found."
+  (cl-letf (((symbol-function 'persp-overview-rexel--program) #'ignore))
+    (should-not (persp-overview-rexel--call "ls"))
+    (should-not (persp-overview-rexel--list-sessions))))
+
+(ert-deftest persp-overview-rexel--call-arguments-test ()
+  "The server is never started by asking, and a slow one is given up on."
+  (let ((seen nil))
+    (cl-letf (((symbol-function 'persp-overview-rexel--program) (lambda () "rex"))
+              ((symbol-function 'call-process)
+               (lambda (program _in _out _display &rest args)
+                 (setq seen (cons program args))
+                 0)))
+      (persp-overview-rexel--call "ls" "--json"))
+    (should (equal seen '("rex" "--autostart=false" "--timeout" "3s" "ls" "--json")))))
+
+(ert-deftest persp-overview-rexel--status-test ()
+  "A terminal's status comes from its program, else from its shell."
+  (let ((live t) (state nil) (running nil))
+    (cl-letf (((symbol-function 'rexel-block-live-p) (lambda (&optional _) live))
+              ((symbol-function 'ghostel-status-buffer-state)
+               (lambda (&rest _) state))
+              ((symbol-function 'ghostel-command-running-p) (lambda () running)))
+      (with-temp-buffer
+        (let ((status (lambda ()
+                        (substring-no-properties
+                         (persp-overview-rexel--status (current-buffer))))))
+          (should (equal (funcall status) "Ready"))
+          (setq running t)
+          (should (equal (funcall status) "Running"))
+          (setq state 'working)
+          (should (equal (funcall status) "Working"))
+          (setq state 'blocked)
+          (should (equal (funcall status) "Waiting"))
+          (setq state 'error)
+          (should (equal (funcall status) "Failed"))
+          (setq state 'done)
+          (should (equal (funcall status) "Done"))
+          (setq live nil)
+          (should (equal (funcall status) "Offline")))))))
+
+(ert-deftest persp-overview-rexel--description-test ()
+  "The description is the command the terminal runs, else its directory."
+  (with-temp-buffer
+    (setq default-directory "/tmp/")
+    (should (equal (persp-overview-rexel--description (current-buffer)) "/tmp/"))
+    (setq persp-overview-rexel--command "npm run dev")
+    (should (equal (persp-overview-rexel--description (current-buffer))
+                   "npm run dev"))))
+
+(defmacro persp-overview-tests--with-rex-terminals (members &rest body)
+  "Run BODY with r1, r2 and r3 as Rex terminals, MEMBERS being in the perspective."
+  (declare (indent 1))
+  `(let ((r1 (generate-new-buffer "r1"))
+         (r2 (generate-new-buffer "r2"))
+         (r3 (generate-new-buffer "r3")))
+     (unwind-protect
+         (cl-letf (((symbol-function 'persp-overview-rexel--buffers)
+                    (lambda () (seq-filter #'buffer-live-p
+                                           (seq-sort-by (lambda (b) (seq-position (buffer-list) b))
+                                                        #'< (list r1 r2 r3)))))
+                   ((symbol-function 'persp-overview-rexel--persp-buffers)
+                    (lambda () ,members)))
+           ,@body)
+       (mapc #'kill-buffer (list r1 r2 r3)))))
+
+(ert-deftest persp-overview-rexel-active-buffer-test ()
+  "The most recently used Rex terminal of the perspective is active."
+  (persp-overview-tests--with-rex-terminals (list r2 r3)
+    (should (eq (persp-overview-rexel-active-buffer) r2))
+    (should (persp-overview-rexel--active-p r2))
+    (should-not (persp-overview-rexel--active-p r1))
+    (should-not (persp-overview-rexel--active-p r3)))
+  (persp-overview-tests--with-rex-terminals nil
+    (should-not (persp-overview-rexel-active-buffer))))
+
+(ert-deftest persp-overview-rexel--set-active-test ()
+  "Setting a terminal active moves the perspective's others behind it."
+  (persp-overview-tests--with-rex-terminals (list r1 r2 r3)
+    (should (eq (persp-overview-rexel-active-buffer) r1))
+    (persp-overview-rexel--set-active r3)
+    (should (eq (persp-overview-rexel-active-buffer) r3))))
+
+(ert-deftest persp-overview-rexel--detach-test ()
+  "Detaching runs rexel's detach in the terminal and refreshes the sessions."
+  (let ((in nil)
+        (persp-overview-rexel--sessions-cache (cons (current-time) '(old))))
+    (cl-letf (((symbol-function 'rexel-detach)
+               (lambda () (setq in (buffer-name)))))
+      (with-temp-buffer
+        (rename-buffer "r-detach" t)
+        (persp-overview-rexel--detach (current-buffer))
+        (should (string-prefix-p "r-detach" in))
+        (should-not persp-overview-rexel--sessions-cache)))))
+
+(ert-deftest persp-overview-rexel-session-label-test ()
+  "A perspective's session is labelled with its name."
+  (let ((persp-mode t))
+    (cl-letf (((symbol-function 'persp-current-name) (lambda () "work")))
+      (should (equal (persp-overview-rexel-session-label) "work"))))
+  (let ((persp-mode nil))
+    (should-not (persp-overview-rexel-session-label))))
+
+(ert-deftest persp-overview-rexel--run-arguments-test ()
+  "A command goes to the script as an argument, never spliced into it."
+  (let ((script persp-overview-rexel--run-script))
+    (should (equal (persp-overview-rexel--run-arguments
+                    :label "work" :directory "/src/" :command "make; echo $HOME"
+                    :session-exists t)
+                   (list "run" "-s" "work" "--label" "make; echo $HOME"
+                         "-c" "/src/" "--interactive" "--json" "--"
+                         "sh" "-c" script "sh" "make; echo $HOME")))
+    (should (equal (persp-overview-rexel--run-arguments
+                    :label "work" :directory "/src/" :command "make"
+                    :session-exists nil)
+                   (list "new" "work"
+                         "-c" "/src/" "--interactive" "--json" "--"
+                         "sh" "-c" script "sh" "make")))))
+
+(ert-deftest persp-overview-rexel--created-block-test ()
+  "The new terminal's block is found in either command's answer."
+  (should (equal (persp-overview-rexel--created-block
+                  "{\"block_ids\": [\"block:1\"], \"window_id\": \"w\"}" t)
+                 "block:1"))
+  (should (equal (persp-overview-rexel--created-block
+                  "{\"session_id\": \"s\", \"initial_windows\": [{\"block_ids\": [\"block:2\"]}]}" nil)
+                 "block:2"))
+  (should-not (persp-overview-rexel--created-block "garbage" t))
+  (should-not (persp-overview-rexel--created-block nil nil)))
+
+(ert-deftest persp-overview-rexel--run-test ()
+  "Running a command creates the session or a terminal in it, then adopts it."
+  (let ((calls nil) (adopted nil) (shown 0) (exists nil))
+    (cl-letf (((symbol-function 'persp-overview-rexel-session-label) (lambda () "work"))
+              ((symbol-function 'persp-overview-rexel--directory) (lambda () "/src/"))
+              ((symbol-function 'persp-overview-rexel--sessions)
+               (lambda () (and exists '(((label . "work"))))))
+              ((symbol-function 'persp-overview-rexel--call)
+               (lambda (&rest args)
+                 (push args calls)
+                 (if exists
+                     "{\"block_ids\": [\"block:9\"]}"
+                   "{\"initial_windows\": [{\"block_ids\": [\"block:9\"]}]}")))
+              ((symbol-function 'persp-overview-rexel--show) (lambda (&rest _) (cl-incf shown)))
+              ((symbol-function 'persp-overview-rexel--adopt)
+               (lambda (id command &rest _) (setq adopted (list id command)))))
+      (persp-overview-rexel--run "make")
+      (should (equal (car (car calls)) "new"))
+      (should (equal adopted '("block:9" "make")))
+      (should (= shown 1))
+      (setq exists t calls nil)
+      (persp-overview-rexel--run "make")
+      (should (equal (seq-take (car calls) 3) '("run" "-s" "work"))))))
+
+(ert-deftest persp-overview-rexel--adopt-test ()
+  "The terminal is shown once its buffer exists, remembering its command."
+  (let ((buffer (generate-new-buffer "rex-new"))
+        (shown nil) (refreshed 0) (timers 0))
+    (unwind-protect
+        (cl-letf (((symbol-function 'persp-overview-rexel--block-buffer)
+                   (lambda (_id) buffer))
+                  ((symbol-function 'pop-to-buffer-same-window)
+                   (lambda (b &rest _) (setq shown b)))
+                  ((symbol-function 'persp-overview-refresh) (lambda () (cl-incf refreshed))))
+          (persp-overview-rexel--adopt "block:1" "make")
+          (should (eq shown buffer))
+          (should (= refreshed 1))
+          (should (equal (buffer-local-value 'persp-overview-rexel--command buffer) "make")))
+      (kill-buffer buffer))
+    (cl-letf (((symbol-function 'persp-overview-rexel--block-buffer) #'ignore)
+              ((symbol-function 'run-with-timer) (lambda (&rest _) (cl-incf timers)))
+              ((symbol-function 'message) #'ignore))
+      (persp-overview-rexel--adopt "block:1" "make")
+      (should (= timers 1))
+      (persp-overview-rexel--adopt "block:1" "make" 50)
+      (should (= timers 1)))))
+
+(defmacro persp-overview-tests--with-rex-toggle-stubs (&rest body)
+  "Run BODY with the toggle's commands recorded in `visited', `shown', `hidden'."
+  (declare (indent 0))
+  `(let ((visited nil) (shown nil) (hidden nil) (created nil) (asked 0) (answer "")
+         (in-block nil) (active nil))
+     (cl-letf (((symbol-function 'persp-overview-rexel--in-block-p) (lambda () in-block))
+               ((symbol-function 'persp-overview-rexel-active-buffer) (lambda () active))
+               ((symbol-function 'persp-overview-rexel--show)
+                (lambda (&optional arg) (push (or arg 'plain) shown)))
+               ((symbol-function 'persp-overview-rexel--run)
+                (lambda (command) (push command created)))
+               ((symbol-function 'read-shell-command)
+                (lambda (&rest _) (cl-incf asked) answer))
+               ((symbol-function 'switch-to-buffer)
+                (lambda (buffer &rest _) (setq visited buffer)))
+               ((symbol-function 'quit-restore-window)
+                (lambda (&optional window how) (setq hidden (list window how)))))
+       ,@body)))
+
+(ert-deftest persp-overview-rexel-toggle-test ()
+  "Toggling shows the active terminal, hides the one you are in, or creates."
+  (persp-overview-tests--with-rex-toggle-stubs
+    (setq active 'terminal)
+    (persp-overview-rexel-toggle)
+    (should (eq visited 'terminal))
+    (should-not shown)
+    (setq in-block t)
+    (persp-overview-rexel-toggle)
+    (should (equal hidden (list (selected-window) 'bury)))
+    (setq in-block nil active nil)
+    (persp-overview-rexel-toggle)
+    (should (equal shown '(plain)))
+    (should (= asked 0))))
+
+(ert-deftest persp-overview-rexel-toggle-with-prefix-test ()
+  "A prefix argument opens a terminal, running the command asked for."
+  (persp-overview-tests--with-rex-toggle-stubs
+    (setq in-block t active 'terminal answer "  npm run dev  ")
+    (persp-overview-rexel-toggle '(4))
+    (should (equal created '("npm run dev")))
+    (should (= asked 1))
+    (should-not hidden)
+    (should-not visited)
+    (setq answer "  " created nil)
+    (persp-overview-rexel-toggle '(4))
+    (should (equal shown '((4))))
+    (should-not created)
+    (persp-overview-rexel-toggle "make watch")
+    (should (equal created '("make watch")))
+    (should (= asked 2))))
+
+(ert-deftest persp-overview-rexel-new-test ()
+  "Only a prefix argument asks for a command."
+  (persp-overview-tests--with-rex-toggle-stubs
+    (setq answer "tail -f log")
+    (let ((current-prefix-arg nil))
+      (call-interactively #'persp-overview-rexel-new))
+    (should (equal shown '((4))))
+    (should (= asked 0))
+    (let ((current-prefix-arg '(4)))
+      (call-interactively #'persp-overview-rexel-new))
+    (should (equal created '("tail -f log")))
+    (should (= asked 1))))
+
+(ert-deftest persp-overview-rexel--kill-session-test ()
+  "Killing a placeholder asks `rex' to end its session and forgets the cache."
+  (let ((seen nil)
+        (persp-overview-rexel--sessions-cache (cons (current-time) '(old))))
+    (cl-letf (((symbol-function 'persp-overview-rexel--call)
+               (lambda (&rest args) (setq seen args) "")))
+      (persp-overview-rexel--kill-session '((:id . "session:1") (:name . "work")))
+      (should (equal seen '("session" "kill" "session:1")))
+      (should-not persp-overview-rexel--sessions-cache))))
+
+(ert-deftest persp-overview-rexel-registers-its-kind-test ()
+  "The Rex kind has the jump key and the hooks the overview needs."
+  (let ((source (seq-find (lambda (s) (equal (map-elt s :name) "Rex"))
+                          persp-overview--sources)))
+    (should source)
+    (should (equal (map-elt source :key) "r"))
+    (dolist (key '(:buffers :status :description :active-p :set-active :detach
+                   :placeholders :open-placeholder :kill-placeholder :create))
+      (should (map-elt source key)))))
 
 (ert-deftest persp-overview-create-uses-only-creating-source-test ()
   "With one creating source, `persp-overview-create' does not prompt."
