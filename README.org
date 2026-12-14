@@ -64,6 +64,7 @@ Call =persp-overview-refresh= when a buffer's status changes. It coalesces burst
 - A session that is running on the Rex server with nothing attached in Emacs, as after a restart, is listed as a /Detached/ row. =RET= attaches it, and =k= ends it and its programs.
 - =d= on a terminal detaches its whole session: the buffers go and the programs keep running. =k= closes the one terminal and ends its program.
 - Sessions are found with the =rex= command, which is looked for on =exec-path= and then inside Rex.app. Asking never starts a server.
+- Attaching a session makes a buffer for every one of its terminals, though only one is shown. The overview adds them all to the perspective named like the session, so none are missing from the list.
 
 #+begin_src emacs-lisp
   (global-set-key (kbd "C-x C-r") #'persp-overview-rexel-toggle)

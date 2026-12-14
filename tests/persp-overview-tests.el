@@ -1260,6 +1260,52 @@ BODY can read the buffer switched to from `switched'."
     (should (equal created '("tail -f log")))
     (should (= asked 1))))
 
+(ert-deftest persp-overview-rexel--persp-add-test ()
+  "A buffer is added once to the named perspective, and only to an existing one."
+  (let ((buffer (generate-new-buffer "rex-join"))
+        (persp (make-persp-internal :name "work" :buffers nil)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'perspectives-hash)
+                   (lambda () (let ((table (make-hash-table :test 'equal)))
+                                (puthash "work" persp table)
+                                table))))
+          (should (persp-overview-rexel--persp-add "work" buffer))
+          (should (equal (persp-buffers persp) (list buffer)))
+          (should (persp-overview-rexel--persp-add "work" buffer))
+          (should (equal (persp-buffers persp) (list buffer)))
+          (should-not (persp-overview-rexel--persp-add "elsewhere" buffer)))
+      (kill-buffer buffer))))
+
+(ert-deftest persp-overview-rexel--join-perspective-test ()
+  "A terminal joins the perspective named like its session and the overview redraws."
+  (let ((buffer (generate-new-buffer "rex-join"))
+        (added nil) (refreshed 0))
+    (unwind-protect
+        (cl-letf (((symbol-function 'rexel-session-label) (lambda (&optional _) "work"))
+                  ((symbol-function 'persp-overview-rexel--persp-add)
+                   (lambda (name buffer) (push (list name buffer) added) t))
+                  ((symbol-function 'persp-overview-refresh) (lambda () (cl-incf refreshed))))
+          (persp-overview-rexel--join-perspective buffer)
+          (should (equal added (list (list "work" buffer))))
+          (should (= refreshed 1)))
+      (kill-buffer buffer))))
+
+(ert-deftest persp-overview-rexel--join-perspective-waits-for-the-label-test ()
+  "While the session's label is unknown, look again later, a limited number of times."
+  (let ((buffer (generate-new-buffer "rex-join"))
+        (timers nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'rexel-session-label) (lambda (&optional _) nil))
+                  ((symbol-function 'persp-overview-rexel--persp-add) #'ignore)
+                  ((symbol-function 'run-with-timer)
+                   (lambda (_secs _repeat function &rest args) (push (cons function args) timers))))
+          (persp-overview-rexel--join-perspective buffer)
+          (should (= (length timers) 1))
+          (should (equal (cdr (car timers)) (list buffer 1)))
+          (persp-overview-rexel--join-perspective buffer 25)
+          (should (= (length timers) 1)))
+      (kill-buffer buffer))))
+
 (ert-deftest persp-overview-rexel--kill-session-test ()
   "Killing a placeholder asks `rex' to end its session and forgets the cache."
   (let ((seen nil)

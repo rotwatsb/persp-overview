@@ -54,6 +54,7 @@
 (declare-function rexel-block-p "rexel")
 (declare-function rexel-detach "rexel")
 (declare-function rexel-session-id "rexel")
+(declare-function rexel-session-label "rexel")
 
 (defconst persp-overview-rexel--app-program
   "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
@@ -214,6 +215,37 @@ That is the most recently used one."
 Emacs can only move a buffer to the end of its buffer list, so the
 perspective's other Rex terminals are moved there instead."
   (mapc #'bury-buffer (remq buffer (persp-overview-rexel--members))))
+
+(defun persp-overview-rexel--persp-add (name buffer)
+  "Add BUFFER to the perspective called NAME, and return non-nil if there is one."
+  (when-let* ((persp (gethash name (perspectives-hash))))
+    (unless (memq buffer (persp-buffers persp))
+      (setf (persp-buffers persp) (cons buffer (persp-buffers persp))))
+    t))
+
+(defun persp-overview-rexel--join-perspective (buffer &optional tries)
+  "Add the Rex terminal BUFFER to the perspective named like its session.
+
+A perspective holds the buffers displayed in it, and rexel makes a buffer
+for every terminal of an attached session though it shows only one, so
+the rest would never appear in the overview.  The session's label is
+only known once attaching has got that far, so look again a few times;
+TRIES counts the looks so far."
+  (when (buffer-live-p buffer)
+    (let ((label (with-current-buffer buffer (rexel-session-label)))
+          (tries (or tries 0)))
+      (cond ((and label (persp-overview-rexel--persp-add label buffer))
+             (persp-overview-refresh))
+            ((< tries 25)
+             (run-with-timer 0.2 nil #'persp-overview-rexel--join-perspective
+                             buffer (1+ tries)))))))
+
+(defun persp-overview-rexel--block-created ()
+  "Make the new Rex terminal of the current buffer join its perspective."
+  (run-with-timer 0 nil #'persp-overview-rexel--join-perspective (current-buffer)))
+
+(with-eval-after-load 'rexel
+  (add-hook 'rexel-block-mode-hook #'persp-overview-rexel--block-created))
 
 (defun persp-overview-rexel--detach (buffer)
   "Detach from the Rex session of BUFFER, leaving its programs running."
