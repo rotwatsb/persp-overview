@@ -67,8 +67,21 @@
 (defvar-local persp-overview-rexel--command nil
   "Command this Rex terminal was created to run, shown as its description.")
 
+(defconst persp-overview-rexel--default-label "shell"
+  "The label Rex gives a terminal nobody has named.")
+
+(defconst persp-overview-rexel--shell-names
+  '("zsh" "bash" "fish" "sh" "dash" "ksh" "tcsh" "nu" "login" "rex")
+  "Names of foreground processes that mean a terminal is at its prompt.")
+
 (defvar persp-overview-rexel--sessions-cache nil
   "Cons of the time the sessions were listed and the sessions, or nil.")
+
+(defvar persp-overview-rexel--labels-cache nil
+  "Alist of session ID to a cons of the time and an alist of block ID to label.")
+
+(defvar persp-overview-rexel--programs-cache nil
+  "Alist of block ID to a cons of the time it was asked and its program name.")
 
 (defun persp-overview-rexel--program ()
   "Return the `rex' command to run, or nil when there is none."
@@ -98,7 +111,8 @@ Example:
   (when output
     (alist-get 'sessions
                (ignore-errors
-                 (json-parse-string output :object-type 'alist :array-type 'list)))))
+                 (json-parse-string output :object-type 'alist :array-type 'list
+                                              :null-object nil :false-object nil)))))
 
 (defun persp-overview-rexel--list-sessions ()
   "Return the sessions on the Rex server, asking it."
@@ -118,8 +132,104 @@ Redrawing the overview happens often and each question starts a process."
       sessions)))
 
 (defun persp-overview-rexel--forget-sessions ()
-  "Make the next question about sessions ask the server."
-  (setq persp-overview-rexel--sessions-cache nil))
+  "Make the next question about sessions, labels and programs ask the server."
+  (setq persp-overview-rexel--sessions-cache nil
+        persp-overview-rexel--labels-cache nil
+        persp-overview-rexel--programs-cache nil))
+
+(defun persp-overview-rexel--parse-labels (output)
+  "Return an alist of block ID to label from OUTPUT, the JSON of `rex block ls'.
+
+Example:
+
+  (persp-overview-rexel--parse-labels
+   \"[{\\\"block_id\\\": \\\"block:1\\\", \\\"label\\\": \\\"make watch\\\"}]\")
+  => ((\"block:1\" . \"make watch\"))"
+  (when-let* ((data (and output
+                         (ignore-errors
+                           (json-parse-string output :object-type 'alist
+                                              :array-type 'list
+                                              :null-object nil :false-object nil)))))
+    (seq-keep (lambda (block)
+                (when-let* ((id (alist-get 'block_id block)))
+                  (cons id (alist-get 'label block))))
+              (if (consp (caar data)) data (alist-get 'blocks data)))))
+
+(defun persp-overview-rexel--session-labels (session-id)
+  "Return the labels of the blocks of SESSION-ID, an alist of block ID to label.
+
+The server is asked at most every two seconds.  It lists the blocks of
+one session at a time."
+  (let ((cached (assoc session-id persp-overview-rexel--labels-cache)))
+    (if (and cached (< (float-time (time-since (cadr cached))) 2))
+        (cddr cached)
+      (let ((labels (persp-overview-rexel--parse-labels
+                     (persp-overview-rexel--call "block" "ls" "-s" session-id "--json"))))
+        (setf (alist-get session-id persp-overview-rexel--labels-cache nil nil #'equal)
+              (cons (current-time) labels))
+        labels))))
+
+(defun persp-overview-rexel--block-id (buffer)
+  "Return the ID of the Rex block BUFFER shows, or nil."
+  (and (featurep 'rexel)
+       (rexel-block-id buffer)))
+
+(defun persp-overview-rexel--session-id (buffer)
+  "Return the ID of the Rex session BUFFER's block belongs to, or nil."
+  (and (featurep 'rexel)
+       (rexel-session-id buffer)))
+
+(defun persp-overview-rexel--label (buffer)
+  "Return the label of BUFFER's block on the server, unless nobody named it.
+
+A label outlives Emacs, so it is where a description is kept: a terminal
+started with a command carries it, and an edited description is saved to it.
+
+Example:
+
+  \"make watch\""
+  (when-let* ((id (persp-overview-rexel--block-id buffer))
+              (session (persp-overview-rexel--session-id buffer))
+              (label (cdr (assoc id (persp-overview-rexel--session-labels session))))
+              ((not (member label (list "" persp-overview-rexel--default-label)))))
+    label))
+
+(defun persp-overview-rexel--parse-program (output)
+  "Return the program running in the terminal that OUTPUT describes, or nil.
+
+OUTPUT is the JSON of the block's `process' method.  A shell at its prompt
+is not a program.  The program is named by its script, else its name.
+
+Example:
+
+  (persp-overview-rexel--parse-program
+   \"{\\\"foreground\\\": {\\\"name\\\": \\\"node\\\", \\\"script\\\": \\\"/app/vite.js\\\"}}\")
+  => \"vite.js\""
+  (when-let* ((data (and output
+                         (ignore-errors
+                           (json-parse-string output :object-type 'alist
+                                              :array-type 'list
+                                              :null-object nil :false-object nil))))
+              (foreground (alist-get 'foreground (or (alist-get 'result data) data)))
+              (name (alist-get 'name foreground))
+              ((not (member name persp-overview-rexel--shell-names))))
+    (if-let* ((script (alist-get 'script foreground)))
+        (file-name-nondirectory script)
+      name)))
+
+(defun persp-overview-rexel--running-program (buffer)
+  "Return the program running in BUFFER's terminal, if it is not a shell.
+
+The server is asked at most every three seconds."
+  (when-let* ((id (persp-overview-rexel--block-id buffer)))
+    (let ((cached (assoc id persp-overview-rexel--programs-cache)))
+      (if (and cached (< (float-time (time-since (cadr cached))) 3))
+          (cddr cached)
+        (let ((program (persp-overview-rexel--parse-program
+                        (persp-overview-rexel--call "block" "call" "-b" id "process"))))
+          (setf (alist-get id persp-overview-rexel--programs-cache nil nil #'equal)
+                (cons (current-time) program))
+          program)))))
 
 (defun persp-overview-rexel--buffers ()
   "Return the Rex terminal buffers, most recently used first."
@@ -180,14 +290,29 @@ Example:
      (t (propertize "Ready" 'face 'success)))))
 
 (defun persp-overview-rexel--description (buffer)
-  "Return the command BUFFER was started to run, else the directory it is in.
+  "Return what describes BUFFER's terminal.
+
+That is its label on the server, which survives a restart of Emacs, else
+the program running in it now, else the directory it is in.
 
 Example:
 
   \"npm run dev\"
+  \"vite.js\"
   \"~/lib/emacs.d/\""
-  (or (buffer-local-value 'persp-overview-rexel--command buffer)
+  (or (persp-overview-rexel--label buffer)
+      (buffer-local-value 'persp-overview-rexel--command buffer)
+      (persp-overview-rexel--running-program buffer)
       (abbreviate-file-name (buffer-local-value 'default-directory buffer))))
+
+(defun persp-overview-rexel--save-description (buffer description)
+  "Keep DESCRIPTION, or nothing when it is nil, as the label of BUFFER's block.
+
+The server holds labels, so the description is there after Emacs is."
+  (when-let* ((id (persp-overview-rexel--block-id buffer)))
+    (persp-overview-rexel--call "block" "rename" id
+                                (or description persp-overview-rexel--default-label))
+    (persp-overview-rexel--forget-sessions)))
 
 (defun persp-overview-rexel--persp-buffers ()
   "Return the buffers of the current perspective."
@@ -321,7 +446,8 @@ answer differently."
   (when-let* ((data (and output
                          (ignore-errors
                            (json-parse-string output :object-type 'alist
-                                              :array-type 'list)))))
+                                              :array-type 'list
+                                              :null-object nil :false-object nil)))))
     (if session-exists
         (car (alist-get 'block_ids data))
       (car (alist-get 'block_ids
@@ -425,6 +551,7 @@ Example:
            (:active-p . persp-overview-rexel--active-p)
            (:set-active . persp-overview-rexel--set-active)
            (:detach . persp-overview-rexel--detach)
+           (:save-description . persp-overview-rexel--save-description)
            (:placeholders . persp-overview-rexel--placeholders)
            (:open-placeholder . persp-overview-rexel--open)
            (:kill-placeholder . persp-overview-rexel--kill-session)

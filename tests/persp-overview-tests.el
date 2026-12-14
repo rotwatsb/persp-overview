@@ -1070,6 +1070,163 @@ BODY can read the buffer switched to from `switched'."
     (should (equal (persp-overview-rexel--description (current-buffer))
                    "npm run dev"))))
 
+(ert-deftest persp-overview-rexel--parse-labels-test ()
+  "Labels come out of `rex block ls --json', as a list or under `blocks'."
+  (should (equal (persp-overview-rexel--parse-labels
+                  "[{\"block_id\": \"block:1\", \"label\": \"make watch\"}, {\"block_id\": \"block:2\", \"label\": \"shell\"}]")
+                 '(("block:1" . "make watch") ("block:2" . "shell"))))
+  (should (equal (persp-overview-rexel--parse-labels
+                  "{\"blocks\": [{\"block_id\": \"block:3\", \"label\": \"x\"}]}")
+                 '(("block:3" . "x"))))
+  (should-not (persp-overview-rexel--parse-labels "[]"))
+  (should-not (persp-overview-rexel--parse-labels "nope"))
+  (should-not (persp-overview-rexel--parse-labels nil)))
+
+(ert-deftest persp-overview-rexel--session-labels-are-cached-test ()
+  "A session's labels come from one question, repeated only after a moment."
+  (let ((asked nil)
+        (persp-overview-rexel--labels-cache nil))
+    (cl-letf (((symbol-function 'persp-overview-rexel--call)
+               (lambda (&rest args)
+                 (push args asked)
+                 "{\"blocks\": [{\"block_id\": \"block:1\", \"label\": \"a\"}]}")))
+      (should (equal (persp-overview-rexel--session-labels "session:1") '(("block:1" . "a"))))
+      (persp-overview-rexel--session-labels "session:1")
+      (should (equal asked '(("block" "ls" "-s" "session:1" "--json"))))
+      (persp-overview-rexel--session-labels "session:2")
+      (should (= (length asked) 2))
+      (persp-overview-rexel--forget-sessions)
+      (persp-overview-rexel--session-labels "session:1")
+      (should (= (length asked) 3))
+      (setq persp-overview-rexel--labels-cache
+            (list (cons "session:1" (cons (time-subtract (current-time) 5) '(old)))))
+      (persp-overview-rexel--session-labels "session:1")
+      (should (= (length asked) 4)))))
+
+(ert-deftest persp-overview-rexel--label-test ()
+  "A terminal's label is its description, unless nobody named it."
+  (cl-letf (((symbol-function 'persp-overview-rexel--session-labels)
+             (lambda (session)
+               (and (equal session "session:1")
+                    '(("block:1" . "make watch") ("block:2" . "shell")
+                      ("block:3" . "") ("block:4" . "my notes")))))
+            ((symbol-function 'persp-overview-rexel--session-id) (lambda (_) "session:1"))
+            ((symbol-function 'persp-overview-rexel--block-id)
+             (lambda (buffer) (buffer-local-value 'persp-overview-tests--block buffer))))
+    (with-temp-buffer
+      (setq-local persp-overview-tests--block "block:1")
+      (should (equal (persp-overview-rexel--label (current-buffer)) "make watch"))
+      (setq persp-overview-tests--block "block:2")
+      (should-not (persp-overview-rexel--label (current-buffer)))
+      (setq persp-overview-tests--block "block:3")
+      (should-not (persp-overview-rexel--label (current-buffer)))
+      (setq persp-overview-tests--block "block:9")
+      (should-not (persp-overview-rexel--label (current-buffer)))
+      (setq persp-overview-tests--block "block:4")
+      (should (equal (persp-overview-rexel--label (current-buffer)) "my notes"))
+      (setq persp-overview-tests--block nil)
+      (should-not (persp-overview-rexel--label (current-buffer))))
+    (cl-letf (((symbol-function 'persp-overview-rexel--session-id) #'ignore))
+      (with-temp-buffer
+        (setq-local persp-overview-tests--block "block:1")
+        (should-not (persp-overview-rexel--label (current-buffer)))))))
+
+(ert-deftest persp-overview-rexel--parse-program-test ()
+  "A program is named by its script or name, and a shell at its prompt is none."
+  (let ((answer (lambda (name &optional script)
+                  (format "{\"foreground\": {\"name\": %S%s}, \"ancestors\": []}"
+                          name (if script (format ", \"script\": %S" script) "")))))
+    (should-not (persp-overview-rexel--parse-program (funcall answer "zsh")))
+    (should-not (persp-overview-rexel--parse-program (funcall answer "login")))
+    (should (equal (persp-overview-rexel--parse-program (funcall answer "node")) "node"))
+    (should (equal (persp-overview-rexel--parse-program
+                    (funcall answer "node" "/app/node_modules/.bin/vite.js"))
+                   "vite.js"))
+    (should (equal (persp-overview-rexel--parse-program
+                    (format "{\"result\": %s}" (funcall answer "cargo")))
+                   "cargo"))
+    (should-not (persp-overview-rexel--parse-program "{\"foreground\": null}"))
+    (should-not (persp-overview-rexel--parse-program "garbage"))
+    (should-not (persp-overview-rexel--parse-program nil))))
+
+(ert-deftest persp-overview-rexel--running-program-is-cached-test ()
+  "Each terminal is asked about once in a moment."
+  (let ((asked nil)
+        (persp-overview-rexel--programs-cache nil))
+    (cl-letf (((symbol-function 'persp-overview-rexel--block-id)
+               (lambda (_buffer) "block:1"))
+              ((symbol-function 'persp-overview-rexel--call)
+               (lambda (&rest args)
+                 (push args asked)
+                 "{\"foreground\": {\"name\": \"node\"}}")))
+      (with-temp-buffer
+        (should (equal (persp-overview-rexel--running-program (current-buffer)) "node"))
+        (persp-overview-rexel--running-program (current-buffer))
+        (should (equal asked '(("block" "call" "-b" "block:1" "process"))))
+        (setq persp-overview-rexel--programs-cache
+              (list (cons "block:1" (cons (time-subtract (current-time) 9) "old"))))
+        (should (equal (persp-overview-rexel--running-program (current-buffer)) "node"))
+        (should (= (length asked) 2))))))
+
+(ert-deftest persp-overview-rexel--description-order-test ()
+  "A label wins, then a command remembered, then the program, then the directory."
+  (let ((label nil) (program nil))
+    (cl-letf (((symbol-function 'persp-overview-rexel--label) (lambda (_) label))
+              ((symbol-function 'persp-overview-rexel--running-program) (lambda (_) program)))
+      (with-temp-buffer
+        (setq default-directory "/tmp/")
+        (should (equal (persp-overview-rexel--description (current-buffer)) "/tmp/"))
+        (setq program "vite.js")
+        (should (equal (persp-overview-rexel--description (current-buffer)) "vite.js"))
+        (setq persp-overview-rexel--command "npm run dev")
+        (should (equal (persp-overview-rexel--description (current-buffer)) "npm run dev"))
+        (setq label "my notes")
+        (should (equal (persp-overview-rexel--description (current-buffer)) "my notes"))))))
+
+(ert-deftest persp-overview-rexel--save-description-test ()
+  "An edited description becomes the block's label, and clearing it resets it."
+  (let ((calls nil)
+        (persp-overview-rexel--labels-cache (cons (current-time) '(old))))
+    (cl-letf (((symbol-function 'persp-overview-rexel--block-id) (lambda (_) "block:1"))
+              ((symbol-function 'persp-overview-rexel--call)
+               (lambda (&rest args) (push args calls) "")))
+      (with-temp-buffer
+        (persp-overview-rexel--save-description (current-buffer) "my notes")
+        (should (equal (car calls) '("block" "rename" "block:1" "my notes")))
+        (should-not persp-overview-rexel--labels-cache)
+        (persp-overview-rexel--save-description (current-buffer) nil)
+        (should (equal (car calls) '("block" "rename" "block:1" "shell")))))
+    (cl-letf (((symbol-function 'persp-overview-rexel--block-id) #'ignore)
+              ((symbol-function 'persp-overview-rexel--call)
+               (lambda (&rest _) (error "Should not call"))))
+      (with-temp-buffer
+        (persp-overview-rexel--save-description (current-buffer) "x")))))
+
+(ert-deftest persp-overview-edit-description-tells-the-source-test ()
+  "A source that keeps descriptions is told what the user set, or nil."
+  (let ((a1 (generate-new-buffer "a1"))
+        (saved nil))
+    (unwind-protect
+        (persp-overview-tests--with-sources
+            (list (append (persp-overview-tests--source "A" (list a1))
+                          `((:description . ,(lambda (_) "own"))
+                            (:save-description
+                             . ,(lambda (buffer description)
+                                  (push (cons buffer description) saved))))))
+          (persp-overview-tests--with-overview (list a1)
+            (persp-overview-tests--goto "a1")
+            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "mine")))
+              (persp-overview-edit-description))
+            (should (equal (car saved) (cons a1 "mine")))
+            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "")))
+              (persp-overview-edit-description))
+            (should (equal (car saved) (cons a1 nil)))
+            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "own")))
+              (persp-overview-edit-description))
+            (should (equal (car saved) (cons a1 nil)))
+            (should (= (length saved) 3))))
+      (kill-buffer a1))))
+
 (defmacro persp-overview-tests--with-rex-terminals (members &rest body)
   "Run BODY with r1, r2 and r3 as Rex terminals, MEMBERS being in the perspective."
   (declare (indent 1))

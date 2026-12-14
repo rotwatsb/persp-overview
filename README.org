@@ -71,6 +71,7 @@ How much of the old conversation shows in the buffer is agent-shell's =agent-she
 - A session that is running on the Rex server with nothing attached in Emacs, as after a restart, is listed as a /Detached/ row. =RET= attaches it, and =k= ends it and its programs.
 - =d= on a terminal detaches its whole session: the buffers go and the programs keep running. =k= closes the one terminal and ends its program.
 - Sessions are found with the =rex= command, which is looked for on =exec-path= and then inside Rex.app. Asking never starts a server.
+- A terminal's description is its label on the Rex server, so it survives a restart of Emacs. A terminal started with a command carries the command as its label, and =e= saves what you type to the label (clearing it resets the label to =shell=). The label is shared with Rex.app. Without one, the row shows the program running in the terminal, such as =vite.js=, and then the directory.
 - Attaching a session makes a buffer for every one of its terminals, though only one is shown. The overview adds them all to the perspective named like the session, so none are missing from the list.
 
 #+begin_src emacs-lisp
@@ -88,6 +89,7 @@ A kind can also list things that are not buffers yet:
 - =:placeholder-status=: the word shown for them, ="Detached"= by default.
 - =:open-placeholder=, =:kill-placeholder=: functions of such an alist, used by =RET= and =k=.
 - =:detach=: function of a buffer, used by =d=.
+- =:save-description=: function of a buffer and the description the user set with =e=, or nil once they cleared it, so a kind can keep it somewhere that outlives the buffer.
 
 ** The active buffer
 

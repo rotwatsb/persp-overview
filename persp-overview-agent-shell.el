@@ -159,7 +159,8 @@ Example:
   => (((id . \"ses_1\")))"
   (when output
     (let ((data (ignore-errors
-                  (json-parse-string output :object-type 'alist :array-type 'list))))
+                  (json-parse-string output :object-type 'alist :array-type 'list
+                                              :null-object nil :false-object nil))))
       (cond ((null data) nil)
             ((consp (caar data)) data)
             (t (alist-get 'sessions data))))))

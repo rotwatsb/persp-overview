@@ -60,7 +60,10 @@
 ;; shown for them, "Detached" by default.  :open-placeholder and
 ;; :kill-placeholder are functions of such an alist that open or kill it.
 ;; :detach is an optional function of a buffer that detaches it from what
-;; keeps it alive, without ending that.
+;; keeps it alive, without ending that.  :save-description is an optional
+;; function of a buffer and the description the user gave it, or nil once
+;; they cleared it, so that a kind can keep it somewhere that outlives the
+;; buffer.
 
 ;;; Code:
 
@@ -426,7 +429,8 @@ break."
   "Edit the description of the buffer on the current line.
 
 An empty description, or one equal to the source's own, restores the
-source's description from then on."
+source's description from then on.  A source that keeps descriptions
+beyond the buffer is told, through its :save-description."
   (interactive)
   (let* ((buffer (persp-overview--buffer-at-point))
          (source (persp-overview--source-at-point))
@@ -439,6 +443,8 @@ source's description from then on."
       (setq persp-overview--description
             (unless (member description (list "" own))
               description)))
+    (when-let* ((save (map-elt source :save-description)))
+      (funcall save buffer (buffer-local-value 'persp-overview--description buffer)))
     (revert-buffer nil t)))
 
 (defun persp-overview-set-active ()
