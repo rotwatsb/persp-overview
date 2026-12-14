@@ -3,6 +3,7 @@
 (require 'cl-lib)
 (require 'ert)
 (require 'map)
+(require 'agent-shell)
 (require 'persp-overview)
 (require 'persp-overview-agent-shell)
 (require 'persp-overview-rexel)
@@ -1547,6 +1548,36 @@ BODY can read the buffer switched to from `switched'."
       (persp-overview-tests--goto "old chat")
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) (error "Should not ask"))))
         (should-error (persp-overview-kill) :type 'user-error)))))
+
+(ert-deftest persp-overview-agent-shell-loads-without-agent-shell-test ()
+  "The Agent kind is there before `agent-shell' is, with its recent sessions."
+  (let* ((shell-dir (file-name-directory (locate-library "agent-shell")))
+         (load-path-args (seq-mapcat
+                          (lambda (dir) (list "-L" dir))
+                          (seq-remove (lambda (dir) (file-equal-p dir shell-dir))
+                                      (seq-filter #'stringp load-path))))
+         (script "
+(setq persp-suppress-no-prefix-key-warning t)
+(require 'persp-overview)
+(require 'persp-overview-agent-shell)
+(let ((agent (seq-find (lambda (s) (equal (map-elt s :name) \"Agent\")) persp-overview--sources)))
+  (princ (format \"%S %S %S %S\\n\"
+                 (and agent t)
+                 (featurep 'agent-shell)
+                 (persp-overview-agent-shell--buffers)
+                 (keymap-lookup persp-overview-mode-map \"a\")))
+  (princ (format \"%S\\n\"
+                 (cl-letf (((symbol-function 'persp-overview-agent-shell--sessions)
+                            (lambda () '(((id . \"s1\") (title . \"Old chat\") (updated . 0))))))
+                   (mapcar (lambda (p) (map-elt p :name))
+                           (persp-overview-agent-shell--placeholders \"any\"))))))")
+         (output (with-temp-buffer
+                   (apply #'call-process (expand-file-name invocation-name invocation-directory)
+                          nil t nil "-Q" "--batch" "-L" default-directory
+                          (append load-path-args (list "--eval" (format "(progn %s)" script))))
+                   (buffer-string))))
+    (should (string-match-p "^t nil nil persp-overview-jump$" output))
+    (should (string-match-p "^(\"Old chat\")$" output))))
 
 (ert-deftest persp-overview-agent-shell--on-event-test ()
   "Only events that change a row trigger a refresh."

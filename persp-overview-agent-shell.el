@@ -22,6 +22,11 @@
 ;; Registers `agent-shell' sessions as a `persp-overview' source, and
 ;; refreshes a visible overview as sessions change state.
 ;;
+;; Loading this file does not load `agent-shell', so the kind, its jump
+;; key and the recent sessions below are there as soon as the overview is,
+;; before any shell has been started.  Shells need `agent-shell', and
+;; there are none until it is loaded.
+;;
 ;; The most recent OpenCode sessions of the perspective's project that
 ;; have no shell are listed as placeholders, and RET resumes one.  They
 ;; are found with `opencode session list', which asks the background
@@ -29,7 +34,6 @@
 
 ;;; Code:
 
-(require 'agent-shell)
 (require 'json)
 (require 'map)
 (require 'persp-overview)
@@ -38,7 +42,18 @@
 
 (defvar agent-shell--state)
 
+(declare-function agent-shell-buffers "agent-shell")
+(declare-function agent-shell-initialized-p "agent-shell")
 (declare-function agent-shell-opencode-make-agent-config "agent-shell-opencode")
+(declare-function agent-shell-project-buffers "agent-shell")
+(declare-function agent-shell-session-id "agent-shell")
+(declare-function agent-shell-start "agent-shell")
+(declare-function agent-shell-status "agent-shell")
+(declare-function agent-shell-subscribe-to "agent-shell")
+(declare-function agent-shell-viewport--buffer "agent-shell-viewport")
+(declare-function shell-maker-set-buffer-name "shell-maker")
+
+(defvar agent-shell-viewport--suffix)
 
 (defconst persp-overview-agent-shell--recent-count 5
   "How many recent sessions without a shell the overview lists.")
@@ -52,8 +67,11 @@
   "Events after which a session's row may have changed.")
 
 (defun persp-overview-agent-shell--buffers ()
-  "Return all agent-shell buffers, most recently used first."
-  (agent-shell-buffers))
+  "Return all agent-shell buffers, most recently used first.
+
+There are none until `agent-shell' is loaded."
+  (when (featurep 'agent-shell)
+    (agent-shell-buffers)))
 
 (defun persp-overview-agent-shell--status (buffer)
   "Return a status string for the agent-shell BUFFER.
@@ -199,7 +217,7 @@ Example:
   "Return the IDs of the sessions that have a shell."
   (seq-keep (lambda (buffer)
               (agent-shell-session-id :shell-buffer buffer))
-            (agent-shell-buffers)))
+            (persp-overview-agent-shell--buffers)))
 
 (defun persp-overview-agent-shell--placeholders (_persp-name)
   "Return a placeholder for each recent session of the project with no shell.
@@ -224,6 +242,7 @@ Example:
 
 (defun persp-overview-agent-shell--resume (placeholder)
   "Start a shell that resumes the session of PLACEHOLDER."
+  (require 'agent-shell)
   (require 'agent-shell-opencode)
   (let ((default-directory (or (map-elt placeholder :directory) default-directory)))
     (persp-overview-agent-shell--forget-sessions)
@@ -247,7 +266,7 @@ EVENT is an alist as `agent-shell-subscribe-to' documents, for example:
 
 (add-hook 'agent-shell-mode-hook #'persp-overview-agent-shell--subscribe)
 
-(dolist (buffer (agent-shell-buffers))
+(dolist (buffer (persp-overview-agent-shell--buffers))
   (with-current-buffer buffer
     (persp-overview-agent-shell--subscribe)))
 

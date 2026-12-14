@@ -26,8 +26,7 @@ An overview buffer for the current [[https://github.com/nex3/perspective-el][per
   (require 'persp-overview)
   (require 'persp-overview-vterm)
   (require 'persp-overview-rexel)
-  (with-eval-after-load 'agent-shell
-    (require 'persp-overview-agent-shell))
+  (require 'persp-overview-agent-shell)
   (global-set-key (kbd "C-x C-o") #'persp-overview)
 #+end_src
 
@@ -57,6 +56,8 @@ A source is an alist registered with =persp-overview-register-source=:
 Call =persp-overview-refresh= when a buffer's status changes. It coalesces bursts of calls and only touches overviews that are visible.
 
 ** Recent agent sessions
+
+Loading =persp-overview-agent-shell= does not load =agent-shell=, so the Agent section, its jump key and the recent sessions are there as soon as the overview is, before any shell has been started.
 
 =persp-overview-agent-shell= also lists the five most recent OpenCode sessions of the perspective's project that have no shell, as /Recent/ rows in the Agent section, with the session's title and how long ago it was used. =RET= starts a shell that resumes it, in the session's directory. They are found with =opencode session list=, which asks the background service and starts no agent, and a session that already has a shell is not listed twice. They cannot be killed from the overview.
 
