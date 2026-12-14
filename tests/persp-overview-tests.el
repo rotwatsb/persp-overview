@@ -1401,6 +1401,153 @@ BODY can read the buffer switched to from `switched'."
     (should (equal (persp-overview-agent-shell--description (current-buffer))
                    "/tmp/"))))
 
+(ert-deftest persp-overview-agent-shell--parse-sessions-test ()
+  "Sessions come out of either shape of `opencode session list' answer."
+  (should (equal (persp-overview-agent-shell--parse-sessions
+                  "[{\"id\": \"ses_1\", \"title\": \"Fix login\"}]")
+                 '(((id . "ses_1") (title . "Fix login")))))
+  (should (equal (persp-overview-agent-shell--parse-sessions
+                  "{\"sessions\": [{\"id\": \"ses_2\"}]}")
+                 '(((id . "ses_2")))))
+  (should-not (persp-overview-agent-shell--parse-sessions "[]"))
+  (should-not (persp-overview-agent-shell--parse-sessions "not json"))
+  (should-not (persp-overview-agent-shell--parse-sessions nil)))
+
+(ert-deftest persp-overview-agent-shell--age-test ()
+  "Ages read as people say them."
+  (let* ((now (current-time))
+         (ms-ago (lambda (seconds) (* 1000 (- (float-time now) seconds)))))
+    (should (equal (persp-overview-agent-shell--age (funcall ms-ago 5) now) "just now"))
+    (should (equal (persp-overview-agent-shell--age (funcall ms-ago (* 5 60)) now) "5 min ago"))
+    (should (equal (persp-overview-agent-shell--age (funcall ms-ago 3600) now) "1 hour ago"))
+    (should (equal (persp-overview-agent-shell--age (funcall ms-ago (* 3 3600)) now) "3 hours ago"))
+    (should (equal (persp-overview-agent-shell--age (funcall ms-ago (* 30 3600)) now) "yesterday"))
+    (should (equal (persp-overview-agent-shell--age (funcall ms-ago (* 3 86400)) now) "3 days ago"))
+    (should (string-match-p "^[A-Z][a-z][a-z] [0-9][0-9], [0-9]\\{4\\}$"
+                            (persp-overview-agent-shell--age (funcall ms-ago (* 40 86400)) now)))
+    (should (equal (persp-overview-agent-shell--age (funcall ms-ago -60) now) "just now"))))
+
+(defun persp-overview-tests--recent-sessions (&rest ids)
+  "Return sessions like OpenCode lists them, one per ID, newest first."
+  (let ((now (* 1000 (float-time))))
+    (seq-map-indexed (lambda (id index)
+                       `((id . ,id) (title . ,(format "Title of %s" id))
+                         (updated . ,(- now (* index 3600 1000)))
+                         (directory . "/src/app")))
+                     ids)))
+
+(ert-deftest persp-overview-agent-shell--placeholders-test ()
+  "Recent sessions without a shell are listed, newest first, and capped."
+  (cl-letf (((symbol-function 'persp-overview-agent-shell--sessions)
+             (lambda () (persp-overview-tests--recent-sessions
+                         "a" "b" "c" "d" "e" "f" "g")))
+            ((symbol-function 'persp-overview-agent-shell--open-session-ids)
+             (lambda () '("b"))))
+    (let ((placeholders (persp-overview-agent-shell--placeholders "any")))
+      (should (equal (mapcar (lambda (p) (map-elt p :id)) placeholders)
+                     '("a" "c" "d" "e" "f")))
+      (should (equal (map-elt (car placeholders) :name) "Title of a"))
+      (should (equal (map-elt (car placeholders) :directory) "/src/app"))
+      (should (equal (map-elt (car placeholders) :description) "just now"))
+      (should (equal (map-elt (cadr placeholders) :description) "2 hours ago")))))
+
+(ert-deftest persp-overview-agent-shell--placeholders-untitled-test ()
+  "A session without a title is shown as untitled."
+  (cl-letf (((symbol-function 'persp-overview-agent-shell--sessions)
+             (lambda () '(((id . "a") (title . "  ") (updated . 0))
+                          ((id . "b") (updated . 0)))))
+            ((symbol-function 'persp-overview-agent-shell--open-session-ids) #'ignore))
+    (should (equal (mapcar (lambda (p) (map-elt p :name))
+                           (persp-overview-agent-shell--placeholders "any"))
+                   '("Untitled" "Untitled")))))
+
+(ert-deftest persp-overview-agent-shell--placeholders-none-test ()
+  "With no sessions, or OpenCode missing, there is nothing to list."
+  (cl-letf (((symbol-function 'persp-overview-agent-shell--sessions) #'ignore)
+            ((symbol-function 'persp-overview-agent-shell--open-session-ids) #'ignore))
+    (should-not (persp-overview-agent-shell--placeholders "any"))))
+
+(ert-deftest persp-overview-agent-shell--sessions-are-cached-per-directory-test ()
+  "OpenCode is asked once per burst of redraws, again for another directory."
+  (let ((asked 0)
+        (persp-overview-agent-shell--recent-cache nil))
+    (cl-letf (((symbol-function 'persp-overview-agent-shell--list-sessions)
+               (lambda () (cl-incf asked) '(((id . "a"))))))
+      (let ((default-directory "/tmp/one/"))
+        (persp-overview-agent-shell--sessions)
+        (persp-overview-agent-shell--sessions)
+        (should (= asked 1)))
+      (let ((default-directory "/tmp/two/"))
+        (persp-overview-agent-shell--sessions)
+        (should (= asked 2)))
+      (persp-overview-agent-shell--forget-sessions)
+      (let ((default-directory "/tmp/two/"))
+        (persp-overview-agent-shell--sessions)
+        (should (= asked 3)))
+      (setq persp-overview-agent-shell--recent-cache
+            (list "/tmp/two/" (time-subtract (current-time) 5) '(old)))
+      (let ((default-directory "/tmp/two/"))
+        (should (equal (persp-overview-agent-shell--sessions) '(((id . "a")))))
+        (should (= asked 4))))))
+
+(ert-deftest persp-overview-agent-shell--list-sessions-without-opencode-test ()
+  "Without the `opencode' command nothing is listed."
+  (cl-letf (((symbol-function 'executable-find) #'ignore))
+    (should-not (persp-overview-agent-shell--list-sessions))))
+
+(ert-deftest persp-overview-agent-shell--list-sessions-arguments-test ()
+  "Asking for sessions fetches more than are shown, since some have shells."
+  (let ((seen nil))
+    (cl-letf (((symbol-function 'executable-find) (lambda (_) "opencode"))
+              ((symbol-function 'call-process)
+               (lambda (program _in _out _display &rest args)
+                 (setq seen (cons program args))
+                 0)))
+      (persp-overview-agent-shell--list-sessions))
+    (should (equal seen '("opencode" "session" "list" "--format" "json"
+                          "--max-count" "15")))))
+
+(ert-deftest persp-overview-agent-shell--resume-test ()
+  "Resuming starts an OpenCode shell on the session, in its directory."
+  (let ((started nil)
+        (persp-overview-agent-shell--recent-cache (list "d" (current-time) '(old))))
+    (cl-letf (((symbol-function 'require) (lambda (feature &rest _) feature))
+              ((symbol-function 'agent-shell-opencode-make-agent-config)
+               (lambda () 'opencode-config))
+              ((symbol-function 'agent-shell-start)
+               (lambda (&rest args)
+                 (setq started (list default-directory
+                                     (plist-get args :config)
+                                     (plist-get args :session-id))))))
+      (persp-overview-agent-shell--resume
+       '((:id . "ses_1") (:name . "Fix login") (:directory . "/src/app/"))))
+    (should (equal started '("/src/app/" opencode-config "ses_1")))
+    (should-not persp-overview-agent-shell--recent-cache)))
+
+(ert-deftest persp-overview-agent-shell-registers-recent-sessions-test ()
+  "The Agent kind lists recent sessions, calls them Recent, and cannot kill them."
+  (let ((source (seq-find (lambda (s) (equal (map-elt s :name) "Agent"))
+                          persp-overview--sources)))
+    (should (map-elt source :placeholders))
+    (should (equal (map-elt source :placeholder-status) "Recent"))
+    (should (map-elt source :open-placeholder))
+    (should-not (map-elt source :kill-placeholder))))
+
+(ert-deftest persp-overview--placeholder-status-is-the-sources-test ()
+  "A source's placeholder word shows in the row and the heading."
+  (persp-overview-tests--with-sources
+      (list '((:name . "K") (:buffers . ignore) (:placeholder-status . "Recent")
+              (:placeholders . (lambda (_) (list '((:id . "p") (:name . "old chat")
+                                                   (:description . "2 days ago")))))))
+    (persp-overview-tests--with-overview nil
+      (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+        (should (string-match-p "^K (0, 1 recent)$" (car (split-string text "\n"))))
+        (should (string-match-p (format "^  %-48s  Recent    " "old chat")
+                                (cadr (split-string text "\n")))))
+      (persp-overview-tests--goto "old chat")
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) (error "Should not ask"))))
+        (should-error (persp-overview-kill) :type 'user-error)))))
+
 (ert-deftest persp-overview-agent-shell--on-event-test ()
   "Only events that change a row trigger a refresh."
   (let ((refreshes 0))

@@ -56,6 +56,12 @@ A source is an alist registered with =persp-overview-register-source=:
 
 Call =persp-overview-refresh= when a buffer's status changes. It coalesces bursts of calls and only touches overviews that are visible.
 
+** Recent agent sessions
+
+=persp-overview-agent-shell= also lists the five most recent OpenCode sessions of the perspective's project that have no shell, as /Recent/ rows in the Agent section, with the session's title and how long ago it was used. =RET= starts a shell that resumes it, in the session's directory. They are found with =opencode session list=, which asks the background service and starts no agent, and a session that already has a shell is not listed twice. They cannot be killed from the overview.
+
+How much of the old conversation shows in the buffer is agent-shell's =agent-shell-session-restore-verbosity=. The default, =minimal=, shows only the title: the agent still has the conversation, but the buffer does not. =last= shows the last exchange, and =full= replays everything.
+
 ** Rex terminals
 
 =persp-overview-rexel= lists the terminals of [[https://github.com/dakra/rexel][rexel]], the Rex multiplexer client for Emacs. It needs Ghostel and rexel installed, but loading it loads neither, so the overview can list sessions before anything is attached.
@@ -78,6 +84,7 @@ Call =persp-overview-refresh= when a buffer's status changes. It coalesces burst
 A kind can also list things that are not buffers yet:
 
 - =:placeholders=: function of a perspective name returning alists with =:name= and optionally =:description=.
+- =:placeholder-status=: the word shown for them, ="Detached"= by default.
 - =:open-placeholder=, =:kill-placeholder=: functions of such an alist, used by =RET= and =k=.
 - =:detach=: function of a buffer, used by =d=.
 

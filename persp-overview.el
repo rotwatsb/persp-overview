@@ -56,7 +56,8 @@
 ;; A kind can also list things that are not buffers yet, such as a session
 ;; that is running elsewhere and has nothing attached in Emacs.
 ;; :placeholders is a function of a perspective name returning alists with
-;; :name and optionally :description.  :open-placeholder and
+;; :name and optionally :description.  :placeholder-status is the word
+;; shown for them, "Detached" by default.  :open-placeholder and
 ;; :kill-placeholder are functions of such an alist that open or kill it.
 ;; :detach is an optional function of a buffer that detaches it from what
 ;; keeps it alive, without ending that.
@@ -196,15 +197,20 @@ example:
           "  "
           (persp-overview--description :source source :buffer buffer)))
 
-(defun persp-overview--placeholder-row (placeholder)
-  "Return the text of PLACEHOLDER's row, for example:
+(defun persp-overview--placeholder-status (source)
+  "Return the word SOURCE's placeholders carry, \"Detached\" by default."
+  (or (map-elt source :placeholder-status) "Detached"))
+
+(defun persp-overview--placeholder-row (source placeholder)
+  "Return the text of PLACEHOLDER's row, owned by SOURCE, for example:
 
   \"  work                                             Detached    On the server\""
   (concat "  "
           (truncate-string-to-width (map-elt placeholder :name) 48 nil ?\s "…")
           "  "
-          (truncate-string-to-width (propertize "Detached" 'face 'shadow)
-                                    10 nil ?\s)
+          (truncate-string-to-width
+           (propertize (persp-overview--placeholder-status source) 'face 'shadow)
+           10 nil ?\s)
           "  "
           (or (map-elt placeholder :description) "")))
 
@@ -215,8 +221,9 @@ Example:
 
   \"Rex (2, 1 detached)\""
   (propertize (if placeholders
-                  (format "%s (%d, %d detached)" (map-elt source :name)
-                          (length buffers) (length placeholders))
+                  (format "%s (%d, %d %s)" (map-elt source :name)
+                          (length buffers) (length placeholders)
+                          (downcase (persp-overview--placeholder-status source)))
                 (format "%s (%d)" (map-elt source :name) (length buffers)))
               'font-lock-face 'magit-section-heading))
 
@@ -233,7 +240,7 @@ Example:
           (insert (persp-overview--row :source source :buffer buffer) "\n")))
       (dolist (placeholder placeholders)
         (magit-insert-section (persp-overview-placeholder placeholder)
-          (insert (persp-overview--placeholder-row placeholder) "\n")))
+          (insert (persp-overview--placeholder-row source placeholder) "\n")))
       (insert "\n"))))
 
 (defun persp-overview--render ()
@@ -335,7 +342,8 @@ Example:
   (let ((kill (or (map-elt source :kill-placeholder)
                   (user-error "This cannot be killed")))
         (name (map-elt placeholder :name)))
-    (when (y-or-n-p (format "Kill %s %s (Detached)? " (map-elt source :name) name))
+    (when (y-or-n-p (format "Kill %s %s (%s)? " (map-elt source :name) name
+                            (persp-overview--placeholder-status source)))
       (funcall kill placeholder)
       (message "Killed %s" name)
       (revert-buffer nil t))))
