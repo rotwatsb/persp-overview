@@ -968,12 +968,12 @@ BODY can read the buffer switched to from `switched'."
       (kill-buffer a1))))
 
 (ert-deftest persp-overview-keys-for-rename-and-detach-test ()
-  "Rename is on R and detach on d, leaving r for a source's jump key."
+  "Rename is on R and detach on d, leaving letters for a source's jump key."
   (should (eq (keymap-lookup persp-overview-mode-map "R") 'persp-overview-rename))
   (should (eq (keymap-lookup persp-overview-mode-map "d") 'persp-overview-detach))
   (persp-overview-tests--with-sources
-      (list '((:name . "X") (:buffers . ignore) (:key . "r")))
-    (should (eq (keymap-lookup persp-overview-mode-map "r") 'persp-overview-jump)))
+      (list '((:name . "X") (:buffers . ignore) (:key . "x")))
+    (should (eq (keymap-lookup persp-overview-mode-map "x") 'persp-overview-jump)))
   (persp-overview-tests--with-sources nil
     (should-error (persp-overview-register-source
                    :source '((:name . "X") (:buffers . ignore) (:key . "d"))))))
@@ -1479,7 +1479,9 @@ BODY can read the buffer switched to from `switched'."
   (let ((source (seq-find (lambda (s) (equal (map-elt s :name) "Rex"))
                           persp-overview--sources)))
     (should source)
-    (should (equal (map-elt source :key) "r"))
+    (should (equal (map-elt source :key) "x"))
+    (should (eq (keymap-lookup persp-overview-mode-map "x") 'persp-overview-jump))
+    (should-not (eq (keymap-lookup persp-overview-mode-map "r") 'persp-overview-jump))
     (dolist (key '(:buffers :status :description :active-p :set-active :detach
                    :placeholders :open-placeholder :kill-placeholder :create))
       (should (map-elt source key)))))

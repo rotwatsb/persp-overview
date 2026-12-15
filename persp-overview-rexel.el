@@ -544,7 +544,7 @@ Example:
 
 (persp-overview-register-source
  :source '((:name . "Rex")
-           (:key . "r")
+           (:key . "x")
            (:buffers . persp-overview-rexel--buffers)
            (:status . persp-overview-rexel--status)
            (:description . persp-overview-rexel--description)
