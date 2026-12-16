@@ -40,6 +40,7 @@
 (require 'seq)
 (require 'subr-x)
 
+(defvar ghostel-title)
 (defvar rexel-default-session-function)
 (defvar rexel-program)
 
@@ -82,6 +83,9 @@
 
 (defvar persp-overview-rexel--programs-cache nil
   "Alist of block ID to a cons of the time it was asked and its program name.")
+
+(defvar persp-overview-rexel--titles-cache nil
+  "Alist of block ID to a cons of the time it was asked and its title.")
 
 (defun persp-overview-rexel--program ()
   "Return the `rex' command to run, or nil when there is none."
@@ -135,7 +139,8 @@ Redrawing the overview happens often and each question starts a process."
   "Make the next question about sessions, labels and programs ask the server."
   (setq persp-overview-rexel--sessions-cache nil
         persp-overview-rexel--labels-cache nil
-        persp-overview-rexel--programs-cache nil))
+        persp-overview-rexel--programs-cache nil
+        persp-overview-rexel--titles-cache nil))
 
 (defun persp-overview-rexel--parse-labels (output)
   "Return an alist of block ID to label from OUTPUT, the JSON of `rex block ls'.
@@ -289,19 +294,71 @@ Example:
       (propertize "Running" 'face 'warning))
      (t (propertize "Ready" 'face 'success)))))
 
+(defun persp-overview-rexel--title (buffer)
+  "Return the title a program set in BUFFER's terminal, or nil.
+
+A shell that sets the title to the command it is running, and clears it
+at the prompt, makes this the command line, such as \"mix phx.server\"."
+  (with-current-buffer buffer
+    (when (and (boundp 'ghostel-title) (stringp ghostel-title))
+      (let ((title (string-trim ghostel-title)))
+        (unless (string-empty-p title)
+          title)))))
+
+(defun persp-overview-rexel--parse-title (output)
+  "Return the title in OUTPUT, the JSON of a block's `title' method, or nil.
+
+Example:
+
+  (persp-overview-rexel--parse-title \"{\\\"title\\\": \\\"mix phx.server\\\"}\")
+  => \"mix phx.server\""
+  (when-let* ((data (and output
+                         (ignore-errors
+                           (json-parse-string output :object-type 'alist
+                                              :array-type 'list
+                                              :null-object nil :false-object nil))))
+              (title (alist-get 'title (or (alist-get 'result data) data)))
+              ((stringp title))
+              (title (string-trim title))
+              ((not (string-empty-p title))))
+    title))
+
+(defun persp-overview-rexel--server-title (buffer)
+  "Return the title the server holds for BUFFER's terminal, or nil.
+
+The server keeps the title across a detach, though a reattached buffer
+does not learn it until the program sets it again.  It is only worth
+asking while a command runs, since a shell clears the title at its prompt.
+The server is asked at most every three seconds."
+  (when-let* ((id (persp-overview-rexel--block-id buffer))
+              ((with-current-buffer buffer (ghostel-command-running-p))))
+    (let ((cached (assoc id persp-overview-rexel--titles-cache)))
+      (if (and cached (< (float-time (time-since (cadr cached))) 3))
+          (cddr cached)
+        (let ((title (persp-overview-rexel--parse-title
+                      (persp-overview-rexel--call "block" "call" "-b" id "title"))))
+          (setf (alist-get id persp-overview-rexel--titles-cache nil nil #'equal)
+                (cons (current-time) title))
+          title)))))
+
 (defun persp-overview-rexel--description (buffer)
   "Return what describes BUFFER's terminal.
 
 That is its label on the server, which survives a restart of Emacs, else
-the program running in it now, else the directory it is in.
+the title a program set, which a shell can make the command it is
+running, else that title as the server holds it, else the program running
+in it now, else the directory it is in.
 
 Example:
 
   \"npm run dev\"
+  \"mix phx.server\"
   \"vite.js\"
   \"~/lib/emacs.d/\""
   (or (persp-overview-rexel--label buffer)
       (buffer-local-value 'persp-overview-rexel--command buffer)
+      (persp-overview-rexel--title buffer)
+      (persp-overview-rexel--server-title buffer)
       (persp-overview-rexel--running-program buffer)
       (abbreviate-file-name (buffer-local-value 'default-directory buffer))))
 

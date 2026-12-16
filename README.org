@@ -71,7 +71,20 @@ How much of the old conversation shows in the buffer is agent-shell's =agent-she
 - A session that is running on the Rex server with nothing attached in Emacs, as after a restart, is listed as a /Detached/ row. =RET= attaches it, and =k= ends it and its programs.
 - =d= on a terminal detaches its whole session: the buffers go and the programs keep running. =k= closes the one terminal and ends its program.
 - Sessions are found with the =rex= command, which is looked for on =exec-path= and then inside Rex.app. Asking never starts a server.
-- A terminal's description is its label on the Rex server, so it survives a restart of Emacs. A terminal started with a command carries the command as its label, and =e= saves what you type to the label (clearing it resets the label to =shell=). The label is shared with Rex.app. Without one, the row shows the program running in the terminal, such as =vite.js=, and then the directory.
+- A terminal's description is its label on the Rex server, so it survives a restart of Emacs. A terminal started with a command carries the command as its label, and =e= saves what you type to the label (clearing it resets the label to =shell=). The label is shared with Rex.app. Without one, the row shows the title a program set, then the program running in the terminal, such as =vite.js=, and then the directory.
+- A shell can name a terminal after the command it is running by setting its title in a =preexec= hook and clearing it in =precmd=. The row then reads =mix phx.server= instead of =beam.smp=, and an agent can read the same title with =rex block call title=. In zsh:
+
+#+begin_src zsh
+  if [[ "$TERM_PROGRAM" = rex ]]; then
+      autoload -Uz add-zsh-hook
+      __rex_title_preexec() { printf '\e]2;%s\a' "${${1//[[:cntrl:]]/ }[1,100]}" }
+      __rex_title_precmd() { printf '\e]2;\a' }
+      add-zsh-hook preexec __rex_title_preexec
+      add-zsh-hook precmd __rex_title_precmd
+  fi
+#+end_src
+
+  The title is kept on the server, so it is still there after a restart of Emacs, though the reattached buffer only learns it from the server while a command runs.
 - Attaching a session makes a buffer for every one of its terminals, though only one is shown. The overview adds them all to the perspective named like the session, so none are missing from the list.
 
 #+begin_src emacs-lisp

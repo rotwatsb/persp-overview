@@ -1168,20 +1168,88 @@ BODY can read the buffer switched to from `switched'."
         (should (equal (persp-overview-rexel--running-program (current-buffer)) "node"))
         (should (= (length asked) 2))))))
 
+(ert-deftest persp-overview-rexel--parse-title-test ()
+  "The title comes out of the `title' method's answer, and blank ones are none."
+  (should (equal (persp-overview-rexel--parse-title "{\"title\": \"mix phx.server\"}")
+                 "mix phx.server"))
+  (should (equal (persp-overview-rexel--parse-title "{\"result\": {\"title\": \" make \"}}") "make"))
+  (should-not (persp-overview-rexel--parse-title "{\"title\": \"\"}"))
+  (should-not (persp-overview-rexel--parse-title "{\"title\": \"   \"}"))
+  (should-not (persp-overview-rexel--parse-title "{\"title\": null}"))
+  (should-not (persp-overview-rexel--parse-title "{}"))
+  (should-not (persp-overview-rexel--parse-title "garbage"))
+  (should-not (persp-overview-rexel--parse-title nil)))
+
+(ert-deftest persp-overview-rexel--server-title-test ()
+  "The server is asked about a running terminal only, and once in a moment."
+  (let ((asked nil) (running t)
+        (persp-overview-rexel--titles-cache nil))
+    (cl-letf (((symbol-function 'persp-overview-rexel--block-id) (lambda (_) "block:1"))
+              ((symbol-function 'ghostel-command-running-p) (lambda () running))
+              ((symbol-function 'persp-overview-rexel--call)
+               (lambda (&rest args) (push args asked) "{\"title\": \"mix phx.server\"}")))
+      (with-temp-buffer
+        (should (equal (persp-overview-rexel--server-title (current-buffer)) "mix phx.server"))
+        (persp-overview-rexel--server-title (current-buffer))
+        (should (equal asked '(("block" "call" "-b" "block:1" "title"))))
+        (persp-overview-rexel--forget-sessions)
+        (persp-overview-rexel--server-title (current-buffer))
+        (should (= (length asked) 2))
+        (setq running nil)
+        (persp-overview-rexel--forget-sessions)
+        (should-not (persp-overview-rexel--server-title (current-buffer)))
+        (should (= (length asked) 2))))))
+
+(ert-deftest persp-overview-rexel--description-uses-the-server-title-test ()
+  "After a reattach the server's title describes the running command."
+  (cl-letf (((symbol-function 'persp-overview-rexel--label) #'ignore)
+            ((symbol-function 'persp-overview-rexel--server-title) (lambda (_) "mix phx.server"))
+            ((symbol-function 'persp-overview-rexel--running-program)
+             (lambda (_) (error "Should not ask"))))
+    (with-temp-buffer
+      (should (equal (persp-overview-rexel--description (current-buffer)) "mix phx.server")))))
+
 (ert-deftest persp-overview-rexel--description-order-test ()
-  "A label wins, then a command remembered, then the program, then the directory."
+  "A label wins, then a command remembered, then the title, the program, the directory."
   (let ((label nil) (program nil))
     (cl-letf (((symbol-function 'persp-overview-rexel--label) (lambda (_) label))
+              ((symbol-function 'persp-overview-rexel--server-title) #'ignore)
               ((symbol-function 'persp-overview-rexel--running-program) (lambda (_) program)))
       (with-temp-buffer
         (setq default-directory "/tmp/")
         (should (equal (persp-overview-rexel--description (current-buffer)) "/tmp/"))
-        (setq program "vite.js")
-        (should (equal (persp-overview-rexel--description (current-buffer)) "vite.js"))
+        (setq program "beam.smp")
+        (should (equal (persp-overview-rexel--description (current-buffer)) "beam.smp"))
+        (setq-local ghostel-title "mix phx.server")
+        (should (equal (persp-overview-rexel--description (current-buffer)) "mix phx.server"))
         (setq persp-overview-rexel--command "npm run dev")
         (should (equal (persp-overview-rexel--description (current-buffer)) "npm run dev"))
         (setq label "my notes")
         (should (equal (persp-overview-rexel--description (current-buffer)) "my notes"))))))
+
+(ert-deftest persp-overview-rexel--title-test ()
+  "A title counts when a program set one, and an empty or missing one does not."
+  (with-temp-buffer
+    (should-not (persp-overview-rexel--title (current-buffer)))
+    (setq-local ghostel-title "")
+    (should-not (persp-overview-rexel--title (current-buffer)))
+    (setq-local ghostel-title "  \t ")
+    (should-not (persp-overview-rexel--title (current-buffer)))
+    (setq-local ghostel-title nil)
+    (should-not (persp-overview-rexel--title (current-buffer)))
+    (setq-local ghostel-title "  mix phx.server ")
+    (should (equal (persp-overview-rexel--title (current-buffer)) "mix phx.server"))))
+
+(ert-deftest persp-overview-rexel--title-skips-the-server-query-test ()
+  "With a title there is no need to ask the server what is running."
+  (cl-letf (((symbol-function 'persp-overview-rexel--label) #'ignore)
+            ((symbol-function 'persp-overview-rexel--server-title)
+             (lambda (_) (error "Should not ask")))
+            ((symbol-function 'persp-overview-rexel--running-program)
+             (lambda (_) (error "Should not ask"))))
+    (with-temp-buffer
+      (setq-local ghostel-title "mix test")
+      (should (equal (persp-overview-rexel--description (current-buffer)) "mix test")))))
 
 (ert-deftest persp-overview-rexel--save-description-test ()
   "An edited description becomes the block's label, and clearing it resets it."
